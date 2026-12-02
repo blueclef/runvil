@@ -8,3 +8,6 @@ temperature: 0.2
 ---
 ## 검증
 원문에서 팩트만 뽑고, 근거를 같이 적을 것.
+
+Source: {source_url}
+Text: {raw_text}
