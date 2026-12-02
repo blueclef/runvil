@@ -9,3 +9,4 @@
 # The runvil-workshop checkout CI places inside this one
 # (.github/actions/workshop-checkout); a local checkout sits beside it.
 /runvil-workshop/
+runs/
