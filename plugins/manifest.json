@@ -1,0 +1,6 @@
+{
+  "plugins": [
+    {"name": "news-collector", "abi": "c99", "entry": "collect", "version": "0.1.0"},
+    {"name": "verifier", "abi": "c99", "entry": "verify", "version": "0.1.0"}
+  ]
+}
