@@ -10,3 +10,4 @@
 # (.github/actions/workshop-checkout); a local checkout sits beside it.
 /runvil-workshop/
 runs/
+data/harness.duckdb*

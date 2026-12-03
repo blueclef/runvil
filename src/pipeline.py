@@ -6,7 +6,7 @@ prompts/news/news-pink.pipeline.md 명세에 따라 실행:
   Stage 2B: 핵심 주장 3가지 선별 및 요약 (prompts/news/summarize-top3.prompt.md)
   Stage 3: 용어 백과사전 참조 + 2차 독립 외부 증거 매칭 (collector.lookup_encyclopedia_terms, collector.collect_independent_evidence)
   Stage 4: Python 결정론적 정규식 원문 대조 및 판정 (verifier.verify_claims, Zero LLM)
-  Stage 5: 로컬 옵시디언 아카이브 (obsidian_saver.save_pipeline_to_obsidian)
+  Stage 5: DuckDB(data/harness.duckdb) 저장 + 로컬 옵시디언 아카이브 (duckdb_saver, obsidian_saver)
 """
 import argparse
 import datetime
@@ -27,6 +27,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 import collector  # noqa: E402
+import duckdb_saver  # noqa: E402
 import obsidian_saver  # noqa: E402
 import runtime  # noqa: E402
 import verifier  # noqa: E402
@@ -192,16 +193,15 @@ def run_pipeline(topic: str, min_primary: int = 5, dry_run: bool = False, save_o
         "ledger": ledger,
         "at": datetime.datetime.now().isoformat(),
     }
-    (ROOT / "runs").mkdir(exist_ok=True)
-    out_file = ROOT / "runs" / f"pipeline_{run_id}.json"
-    out_file.write_text(json.dumps(pipeline_out, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"\n[+] 파이프라인 로그 저장: {out_file}")
-
-    # Stage 5: Obsidian Archive
+    # Stage 5: Obsidian Archive + DuckDB Persistence (replaces runs/*.json)
     if save_obsidian:
         obs_path = obsidian_saver.save_pipeline_to_obsidian(pipeline_out)
         pipeline_out["obsidian_path"] = str(obs_path)
         print(f"[Stage 5] 옵시디언 저장 완료: {obs_path}")
+
+    db_path = duckdb_saver.save_pipeline_to_duckdb(pipeline_out)
+    pipeline_out["duckdb_path"] = str(db_path)
+    print(f"[Stage 5] DuckDB 저장 완료: {db_path}")
     return pipeline_out
 
 

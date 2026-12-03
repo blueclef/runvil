@@ -21,6 +21,8 @@ version: "0.4.0"
 - Input: `{claims}`, `{evidences}`, `primary_domain={primary_domains}`
 - Action: LLM을 사용하지 않고 Python 결정론적 규칙과 **날짜·숫자 정규식 원문 대조(`compare_regex_against_sources`)**로 판정한다.
 
-## Stage 5: Obsidian Archive (`src/obsidian_saver.py:save_pipeline_to_obsidian`)
+## Stage 5: DuckDB & Obsidian Archive (`src/duckdb_saver.py`, `src/obsidian_saver.py`)
 - Input: `pipeline_out` (라우팅·유사도 1차 출처 요약, 핵심 주장 3가지 요약, 검증 원장, 정규식 원문 대조표, 용어 참조, 2차 증거 목록)
-- Action: `C:\Users\Kim Youngjune\myObsidian\Projects\뉴스 하네스` 폴더에 `YYYY-MM-DD_<제목>.md` 형식으로 저장한다.
+- Action:
+  1. `runs/*.json` 대신 `data/harness.duckdb`의 `runs`, `sources`, `claims`, `evidence` 테이블에 저장한다.
+  2. `C:\Users\Kim Youngjune\myObsidian\Projects\뉴스 하네스` 폴더에 `YYYY-MM-DD_<제목>.md` 형식으로 저장한다.
