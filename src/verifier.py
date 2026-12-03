@@ -10,7 +10,7 @@ verifier.py - 결정론적 뉴스 검증 엔진 (MIT License, Zero LLM Verdict)
 import datetime
 import hashlib
 import re
-from typing import Any, Dict, List, Sequence, Set, Tuple
+from typing import Any, Dict, List, Sequence, Set, Tuple, Union
 
 from collector import EvidenceItem, extract_domain
 
@@ -46,6 +46,161 @@ def _extract_nums(text: str) -> List[str]:
     return re.findall(r"\d+(?:\.\d+)?%?", scrubbed)
 
 
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?다])\s+")
+_DATE_SPAN_RE = re.compile(
+    r"\b(?:20\d{2}|19\d{2})[-./]\d{1,2}[-./]\d{1,2}\b"
+    r"|(?:20\d{2}|19\d{2})\s*년\s*\d{1,2}\s*월(?:\s*\d{1,2}\s*일)?"
+)
+_NUM_SPAN_RE = re.compile(
+    r"\d+/\d+"
+    r"|\d+(?:,\d{3})*(?:\.\d+)?\s*(?:%|퍼센트|배|개|건|명|원|달러|억|만|조|GB|MB|KB|ms|초|분|시간|일|개월|년)?"
+)
+
+
+def _extract_snippet_around(text: str, start: int, end: int, radius: int = 45) -> str:
+    """정규식 매칭 위치(start, end) 주변의 원문 문장 또는 구절을 추출한다."""
+    s = text or ""
+    # 문장 경계 탐색
+    left = max(0, s.rfind(".", 0, start) + 1, s.rfind("!", 0, start) + 1, s.rfind("?", 0, start) + 1)
+    right_candidates = [idx for idx in (s.find(".", end), s.find("!", end), s.find("?", end)) if idx != -1]
+    right = min(right_candidates) + 1 if right_candidates else len(s)
+    sent = s[left:right].strip()
+    if 10 <= len(sent) <= 220:
+        return sent
+    lo = max(0, start - radius)
+    hi = min(len(s), end + radius)
+    prefix = "..." if lo > 0 else ""
+    suffix = "..." if hi < len(s) else ""
+    return f"{prefix}{s[lo:hi].strip()}{suffix}"
+
+
+def _extract_date_spans(text: str) -> List[Dict[str, Any]]:
+    spans: List[Dict[str, Any]] = []
+    for m in _DATE_SPAN_RE.finditer(text or ""):
+        raw = m.group(0).strip()
+        nums = [int(x) for x in re.findall(r"\d+", raw)]
+        if len(nums) == 3 and 1 <= nums[1] <= 12 and 1 <= nums[2] <= 31:
+            norm = f"{nums[0]:04d}-{nums[1]:02d}-{nums[2]:02d}"
+        elif len(nums) == 2 and 1 <= nums[1] <= 12:
+            norm = f"{nums[0]:04d}-{nums[1]:02d}"
+        else:
+            continue
+        spans.append({
+            "kind": "DATE",
+            "raw_token": raw,
+            "normalized": norm,
+            "context": _extract_snippet_around(text, m.start(), m.end()),
+        })
+    return spans
+
+
+def _normalize_num_token(raw: str) -> str:
+    s = (raw or "").replace(",", "").strip()
+    m = re.match(r"^(\d+(?:\.\d+)?)\s*(.*)$", s)
+    if not m:
+        return s
+    val_str, unit = m.group(1), m.group(2).strip()
+    val = float(val_str)
+    mul = 1.0
+    if unit.startswith("만"):
+        mul = 1e4
+    elif unit.startswith("억"):
+        mul = 1e8
+    elif unit.startswith("조"):
+        mul = 1e12
+    if mul > 1.0:
+        scaled = val * mul
+        return str(int(scaled)) if scaled.is_integer() else f"{scaled:.2f}"
+    if unit in ("%", "퍼센트"):
+        return f"{val_str}%"
+    return f"{val_str}{unit}"
+
+
+def _extract_num_spans(text: str) -> List[Dict[str, Any]]:
+    s = text or ""
+    date_ranges = [(m.start(), m.end()) for m in _DATE_SPAN_RE.finditer(s)]
+    spans: List[Dict[str, Any]] = []
+    for m in _NUM_SPAN_RE.finditer(s):
+        if any(ds <= m.start() and m.end() <= de for ds, de in date_ranges):
+            continue
+        raw = m.group(0).strip()
+        if not raw or not any(ch.isdigit() for ch in raw):
+            continue
+        # 단위 없는 한 자리 숫자(예: 목록 번호 '1.') 노이즈 제외
+        if re.fullmatch(r"\d", raw):
+            continue
+        spans.append({
+            "kind": "NUMBER",
+            "raw_token": raw,
+            "normalized": _normalize_num_token(raw),
+            "context": _extract_snippet_around(s, m.start(), m.end()),
+        })
+    return spans
+
+
+def compare_regex_against_sources(
+    claim_text: str,
+    evidences: Sequence[EvidenceItem],
+) -> List[Dict[str, Any]]:
+    """
+    주장 내 날짜·숫자 정규식을 2차 독립 출처 원문과 대조하여,
+    원문 스니펫(claim_context vs source_snippet)을 포함한 비교 결과를 반환한다.
+    """
+    claim_spans = _extract_date_spans(claim_text) + _extract_num_spans(claim_text)
+    if not claim_spans:
+        return []
+
+    ev_cache: List[Tuple[EvidenceItem, List[Dict[str, Any]], List[Dict[str, Any]]]] = []
+    for ev in evidences:
+        ev_text = ev.text or ""
+        ev_cache.append((ev, _extract_date_spans(ev_text), _extract_num_spans(ev_text)))
+
+    comparisons: List[Dict[str, Any]] = []
+    for sp in claim_spans:
+        matches: List[Dict[str, Any]] = []
+        has_exact = False
+        has_conflict = False
+
+        for ev, ev_dates, ev_nums in ev_cache:
+            pool = ev_dates if sp["kind"] == "DATE" else ev_nums
+            exact_hits = [ep for ep in pool if ep["normalized"] == sp["normalized"]]
+            if exact_hits:
+                has_exact = True
+                for ep in exact_hits[:1]:
+                    matches.append({
+                        "evidence_id": ev.id,
+                        "domain": ev.domain,
+                        "url": ev.url,
+                        "matched_token": ep["raw_token"],
+                        "source_snippet": ep["context"],
+                        "match_status": "MATCH",
+                    })
+            elif sp["kind"] == "NUMBER" and sp["normalized"].endswith("%"):
+                pct_hits = [ep for ep in pool if ep["normalized"].endswith("%") and ep["normalized"] != sp["normalized"]]
+                if pct_hits:
+                    has_conflict = True
+                    for ep in pct_hits[:1]:
+                        matches.append({
+                            "evidence_id": ev.id,
+                            "domain": ev.domain,
+                            "url": ev.url,
+                            "matched_token": ep["raw_token"],
+                            "source_snippet": ep["context"],
+                            "match_status": "CONFLICT",
+                        })
+
+        status = "CONFLICT" if has_conflict else ("MATCH" if has_exact else "NOT_FOUND")
+        comparisons.append({
+            "kind": sp["kind"],
+            "raw_token": sp["raw_token"],
+            "normalized": sp["normalized"],
+            "claim_context": sp["context"],
+            "status": status,
+            "evidence_matches": matches,
+        })
+    return comparisons
+
+
 def _is_same_domain(ev_domain: str, primary_domain: str) -> bool:
     ed = (ev_domain or "").lower().removeprefix("www.")
     pd = (primary_domain or "").lower().removeprefix("www.")
@@ -54,11 +209,17 @@ def _is_same_domain(ev_domain: str, primary_domain: str) -> bool:
     return ed == pd or ed.endswith("." + pd) or pd.endswith("." + ed)
 
 
+def _matches_any_primary(ev_domain: str, primary_domains: Union[str, Sequence[str], Set[str]]) -> bool:
+    if isinstance(primary_domains, str):
+        return _is_same_domain(ev_domain, primary_domains)
+    return any(_is_same_domain(ev_domain, pd) for pd in primary_domains if pd)
+
+
 def verify_single_claim(
     claim_id: str,
     claim_text: str,
     evidences: Sequence[EvidenceItem],
-    primary_domain: str,
+    primary_domain: Union[str, Sequence[str], Set[str]],
 ) -> Dict[str, Any]:
     """단일 주장을 외부 독립 출처들과 결정론적으로 대조·판정한다."""
     claim_nouns = _extract_nouns(claim_text)
@@ -68,7 +229,7 @@ def verify_single_claim(
     # 1차 출처 도메인 배제
     ext_evidences = [
         ev for ev in evidences
-        if not _is_same_domain(ev.domain or extract_domain(ev.url), primary_domain)
+        if not _matches_any_primary(ev.domain or extract_domain(ev.url), primary_domain)
     ]
 
     matched_evs: List[Tuple[EvidenceItem, str]] = []
@@ -100,6 +261,7 @@ def verify_single_claim(
     # 고유 외부 도메인 집계
     matched_domains = sorted({ev.domain for ev, _ in matched_evs if ev.domain})
     matched_ids = [ev.id for ev, _ in matched_evs]
+    regex_comparisons = compare_regex_against_sources(claim_text, ext_evidences)
 
     # 적대적 충돌 검사 (서로 다른 2개 이상 외부 출처가 다른 % 제시)
     flags: List[str] = []
@@ -141,6 +303,7 @@ def verify_single_claim(
         "reason": reason,
         "matched_domains": matched_domains,
         "evidence_ids": matched_ids,
+        "regex_comparisons": regex_comparisons,
         "adversarial_flags": flags,
         "human_decision": human_decision,
         "hash": sha256(claim_text + "|".join(matched_ids)),
@@ -151,10 +314,13 @@ def verify_claims(
     claims: Sequence[str],
     evidences: Sequence[EvidenceItem],
     primary_url: str,
-    primary_domain: str = "",
+    primary_domain: Union[str, Sequence[str], Set[str]] = "",
 ) -> Dict[str, Any]:
     """전체 주장 목록에 대해 결정론적 검증 원장(Ledger)을 생성한다."""
-    dom = primary_domain or extract_domain(primary_url)
+    if isinstance(primary_domain, str):
+        dom: Union[str, List[str]] = primary_domain or extract_domain(primary_url)
+    else:
+        dom = [str(d) for d in primary_domain if d] or extract_domain(primary_url)
     rows = [
         verify_single_claim(f"C{i}", c, evidences, dom)
         for i, c in enumerate(claims, 1)

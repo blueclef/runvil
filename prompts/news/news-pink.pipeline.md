@@ -1,30 +1,26 @@
-# News-Pink Markdown Pipeline Spec
-# 실행기: src/pipeline.py --topic "<주제어>" [--mood "<사용자 무드>"]
+# News Harness Markdown Pipeline Spec
+# 실행기: src/pipeline.py --topic "<주제어 또는 기사 URL>" [--min-primary 5]
 ---
-pipeline: news-pink
-version: "0.2.0"
+pipeline: news-harness
+version: "0.4.0"
 ---
 
-## Stage 1: Primary Topic Collection (`src/collector.py:collect_by_topic`)
-- Input: `{topic}` (또는 단일 `{source_url}`)
-- Action: 주제어에 해당하는 최신 1차 기사(제목, URL, 도메인, 본문)를 수집한다.
+## Stage 1: Correlated Query Routing & Cosine Similarity Collection (`src/collector.py:collect_correlated_primary_sources`)
+- Input: `{topic}`, `min_count=5`
+- Action: 주제어로부터 상관검색어를 생성하고 채널(`google_news_rss`, `google_news_rss_en`, `ddgs_web`)로 라우팅한 뒤, 코사인 유사도(`nomic-embed-text` / 어휘 코사인) 기반으로 5건 이상의 1차 문건을 수집·정렬한다.
 
-## Stage 2: Claim Extraction (`prompts/news/collect-verify.prompt.md` + `src/runtime.py`)
-- Input: `{source_url}`, `{raw_text}`
-- Action: 1차 기사에서 **검증 전 주장(Claim)**만 최대 5개 분리한다. (자가 판정/신뢰도 부여 금지)
+## Stage 2: Per-Article Summary & Top-3 Core Claim Selection (`prompts/news/summarize-article.prompt.md`, `prompts/news/summarize-top3.prompt.md`)
+- Stage 2A: 수집된 5건 이상의 1차 문건을 각각 2문장으로 개별 요약한다.
+- Stage 2B: 전체 요약을 바탕으로 사실 검증 대상이 될 **핵심 주장 3가지**를 선별하고 요약한다.
 
-## Stage 3: Secondary Independent Evidence Collection (`src/collector.py:collect_independent_evidence`)
-- Input: `{claims}`, `exclude_domain={primary_domain}`
-- Action: **1차 출처 도메인을 반드시 제외**하고, 각 주장을 뒷받침하거나 반박할 독립 외부 출처(2개 이상 목표)에서 증거(`Evidence`)를 수집한다.
+## Stage 3: Encyclopedia Reference & Secondary Source Matching (`src/collector.py`)
+- Stage 3A (`lookup_encyclopedia_terms`): 주제어·선별된 핵심 주장 속 전문 용어를 위키백과 REST API 및 백과사전에서 조회한다.
+- Stage 3B (`collect_independent_evidence`): **모든 1차 출처 도메인 및 백과사전 도메인을 제외**하고, 핵심 주장 3가지가 맞는지 교차 검증할 2차 소스를 관련도 점수로 매칭한다.
 
-## Stage 4: Deterministic Verdict (`src/verifier.py:verify_claims`)
-- Input: `{claims}`, `{evidences}`, `primary_domain={primary_domain}`
-- Action: LLM을 사용하지 않고 Python 결정론적 규칙으로 판정한다.
-  - 외부 독립 출처 0개 또는 근거 미발견 → `Unverifiable`
-  - 외부 독립 출처 1개만 일치 → `Partially Supported`
-  - 외부 독립 출처 2개 이상 수치 충돌 → `Conflicting Evidence`
-  - 외부 독립 출처 2개 이상 일치 → `Supported`
+## Stage 4: Deterministic Regex & Claim Verification (`src/verifier.py:verify_claims`)
+- Input: `{claims}`, `{evidences}`, `primary_domain={primary_domains}`
+- Action: LLM을 사용하지 않고 Python 결정론적 규칙과 **날짜·숫자 정규식 원문 대조(`compare_regex_against_sources`)**로 판정한다.
 
-## Stage 5: Pink Rhythm Synthesis (`prompts/pink/rhythm.prompt.md` + `src/runtime.py`)
-- Input: `{news_insight}` (Stage 4 판정 결과 요약), `{user_mood}`
-- Action: 검증된 팩트와 미확인/해석을 분리하여 핑크 리듬 톤으로 한 번만 건네고 질문 하나로 끝낸다.
+## Stage 5: Obsidian Archive (`src/obsidian_saver.py:save_pipeline_to_obsidian`)
+- Input: `pipeline_out` (라우팅·유사도 1차 출처 요약, 핵심 주장 3가지 요약, 검증 원장, 정규식 원문 대조표, 용어 참조, 2차 증거 목록)
+- Action: `C:\Users\Kim Youngjune\myObsidian\Projects\뉴스 하네스` 폴더에 `YYYY-MM-DD_<제목>.md` 형식으로 저장한다.
