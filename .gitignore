@@ -11,3 +11,5 @@
 /runvil-workshop/
 runs/
 data/harness.duckdb*
+__pycache__/
+*.pyc

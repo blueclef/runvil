@@ -91,30 +91,28 @@ def decode_google_news_url(url: str) -> str:
     return url
 
 
-def fetch_clean_text(url: str, timeout: int = 12) -> str:
-    """Fetches URL and extracts clean main body text via trafilatura / bs4 / regex fallback."""
+def fetch_clean_text(url: str, timeout: int = 8) -> str:
+    """Fetches URL with strict timeout and extracts clean main body text via trafilatura / bs4 / regex fallback."""
     if not url or not url.startswith(("http://", "https://")):
         return ""
-    try:
-        import trafilatura
-
-        downloaded = trafilatura.fetch_url(url)
-        if downloaded:
-            txt = trafilatura.extract(downloaded, include_comments=False, include_tables=True) or ""
-            if len(txt.strip()) >= 120:
-                return re.sub(r"\s+", " ", txt).strip()
-    except Exception:
-        pass
-
     try:
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             ctype = (resp.headers.get("content-type") or "").lower()
             if "html" not in ctype and "text/plain" not in ctype:
                 return ""
-            raw_html = resp.read().decode("utf-8", errors="ignore")
+            raw_html = resp.read(600_000).decode("utf-8", errors="ignore")
     except Exception:
         return ""
+
+    try:
+        import trafilatura
+
+        txt = trafilatura.extract(raw_html, include_comments=False, include_tables=True) or ""
+        if len(txt.strip()) >= 120:
+            return re.sub(r"\s+", " ", txt).strip()
+    except Exception:
+        pass
 
     try:
         from bs4 import BeautifulSoup
@@ -300,12 +298,12 @@ def generate_routed_queries(topic: str) -> List[Dict[str, str]]:
 
     # 한영 혼합/도메인 특화 토큰 정규화
     normalized_ko = re.sub(r"\bAIart\b", "AI 아트", t, flags=re.IGNORECASE)
-    normalized_ko = re.sub(r"에서\b", " ", normalized_ko).strip()
+    normalized_ko = re.sub(r"(?:에\s*대하여|에\s*대해|에서)\b", " ", normalized_ko).strip()
     normalized_ko = re.sub(r"\s+", " ", normalized_ko)
 
     routed: List[Dict[str, str]] = [
-        {"query": t, "channel": "google_news_rss", "rationale": "원본 주제어 한국어 최신 뉴스"},
-        {"query": normalized_ko, "channel": "ddgs_web", "rationale": "정규화된 주제어 웹·기술 블로그"},
+        {"query": normalized_ko or t, "channel": "google_news_rss", "rationale": "핵심 주제어 한국어 최신 뉴스"},
+        {"query": f"{normalized_ko or t} 분석", "channel": "ddgs_web", "rationale": "주제어 심층 웹·기술 블로그"},
     ]
 
     # 소셜 네트워크 / SNS + AI art 특화 상관검색어 확장
@@ -317,6 +315,15 @@ def generate_routed_queries(topic: str) -> List[Dict[str, str]]:
             {"query": "인스타그램 X AI 아트 알고리즘 창작자", "channel": "ddgs_web", "rationale": "주요 소셜 플랫폼별 AI 아트 확산·알고리즘 분석"},
             {"query": "AI art social media copyright algorithm", "channel": "google_news_rss_en", "rationale": "글로벌 소셜 미디어 AI 아트 정책·보도"},
             {"query": "AI generated art social network trend backlash", "channel": "ddgs_web", "rationale": "글로벌 커뮤니티·산업계 AI 아트 반발 및 트렌드"},
+        ])
+    # 기술 부채 (Technical Debt) 특화 상관검색어 확장
+    elif any(k in lower_t for k in ("기술 부채", "기술부채", "technical debt", "tech debt")):
+        routed.extend([
+            {"query": "기술 부채 소프트웨어 개발 생산성 리팩토링", "channel": "google_news_rss", "rationale": "국내 개발 조직 기술 부채·리팩토링 보도"},
+            {"query": "AI 코딩 기술 부채 코드 품질 유지보수 비용", "channel": "google_news_rss", "rationale": "AI 코드 생성 시대의 기술 부채 증가 쟁점"},
+            {"query": "기술 부채 해결 사례 아키텍처 전략", "channel": "ddgs_web", "rationale": "실무 엔지니어링 블로그·아키텍처 해결 사례"},
+            {"query": "technical debt software engineering productivity study", "channel": "google_news_rss_en", "rationale": "글로벌 소프트웨어 공학 기술 부채 연구·보도"},
+            {"query": "AI coding technical debt maintainability", "channel": "ddgs_web", "rationale": "글로벌 AI 코딩과 기술 부채 상관관계 분석"},
         ])
     else:
         # 범용 주제어 상관검색어 확장
@@ -369,17 +376,22 @@ def collect_correlated_primary_sources(
     seen_domains: Set[str] = set()
     seen_urls: Set[str] = set()
 
+    max_pool = max(min_count * 2, 10)
     for rq in routed_queries:
+        if len(pool) >= max_pool:
+            break
         q = rq["query"]
         ch = rq["channel"]
         if ch == "google_news_rss":
-            candidates = _search_google_news_rss(q, limit=6, hl="ko", gl="KR", ceid="KR:ko")
+            candidates = _search_google_news_rss(q, limit=4, hl="ko", gl="KR", ceid="KR:ko")
         elif ch == "google_news_rss_en":
-            candidates = _search_google_news_rss(q, limit=6, hl="en-US", gl="US", ceid="US:en")
+            candidates = _search_google_news_rss(q, limit=4, hl="en-US", gl="US", ceid="US:en")
         else:
-            candidates = _search_ddgs(q, limit=6)
+            candidates = _search_ddgs(q, limit=4)
 
         for c in candidates:
+            if len(pool) >= max_pool:
+                break
             url = c["url"]
             dom = extract_domain(url)
             if not dom or "news.google.com" in dom or url in seen_urls or dom in seen_domains:
@@ -387,7 +399,7 @@ def collect_correlated_primary_sources(
             if _is_domain_in_set(dom, ENCYCLOPEDIA_DOMAINS):
                 continue
 
-            body = fetch_clean_text(url, timeout=9)
+            body = fetch_clean_text(url, timeout=7)
             if len(body) < 120:
                 body = c.get("snippet", "")
             if len(body) < 40:
@@ -523,11 +535,12 @@ def collect_independent_evidence(
     claims: Sequence[str],
     exclude_domain: Union[str, Sequence[str], Set[str]],
     max_per_claim: int = 2,
+    methodology_id: str = "",
 ) -> List[EvidenceItem]:
     """
     [2차 독립 증거 수집기]
     1차 출처 도메인(단일 또는 복수)과 일반 백과사전 도메인을 제외하고,
-    기사의 주장이 맞는지 교차 검증할 수 있는 2차 소스(뉴스·공식문서·논문)를 점수화하여 매칭한다.
+    전처리 방법론(methodology_id)에 맞춰 교차 검증 2차 소스를 점수화하여 매칭한다.
     """
     if isinstance(exclude_domain, str):
         excl_list = [exclude_domain.lower().removeprefix("www.")] if exclude_domain else []
@@ -536,13 +549,23 @@ def collect_independent_evidence(
     evidences: List[EvidenceItem] = []
     ev_seq = 1
 
+    methodology_suffix = {
+        "ARG_COUNTER_CHECK": "반론 한계 비판",
+        "NUMERIC_BENCHMARK_AUDIT": "벤치마크 원문 기준",
+        "TERM_DEFINITION_CROSSCHECK": "공식 문서 사례",
+        "QUOTE_CONTEXT_CHECK": "인터뷰 원문 발언",
+        "TIMELINE_LINEAGE_CHECK": "공식 발표 일정",
+    }.get(methodology_id, "")
+
     for idx, claim in enumerate(claims, 1):
         query = _build_claim_query(claim)
         if not query:
             continue
 
-        candidates = _search_ddgs(query, limit=8)
-        candidates.extend(_search_google_news_rss(query, limit=5))
+        candidates = _search_ddgs(query, limit=6)
+        candidates.extend(_search_google_news_rss(query, limit=4))
+        if methodology_suffix:
+            candidates.extend(_search_ddgs(f"{query} {methodology_suffix}", limit=4))
 
         scored_candidates: List[EvidenceItem] = []
         seen_domains: Set[str] = set()

@@ -1,6 +1,6 @@
 """
 obsidian_saver.py - News Harness 파이프라인 결과물을 로컬 옵시디언(Projects/뉴스 하네스)에 저장한다.
-형식: 날짜_제목.md + 옵시디언 YAML 프론트매터 + 사용자 인사이트 독서(리드) 점수표 + 결과물
+형식: 날짜_제목.md + 옵시디언 YAML 프론트매터(event_id/status/valid_until) + 리드 점수표 + 내용구조 판정·방법론 + 검증 결과
 """
 import datetime
 import os
@@ -44,18 +44,24 @@ def build_obsidian_markdown(pipeline_out: Dict[str, Any]) -> str:
 
     topic = str(pipeline_out.get("topic") or "뉴스 하네스")
     run_id = str(pipeline_out.get("run_id") or "")
+    event_id = str(pipeline_out.get("event_id") or f"{dt.strftime('%Y%m%d')}-{run_id[:6]}")
     primary = pipeline_out.get("primary_article") or {}
     primary_articles: List[Dict[str, Any]] = pipeline_out.get("primary_articles") or []
     routed_queries: List[Dict[str, Any]] = pipeline_out.get("routed_queries") or []
+    dominant_methodology: Dict[str, Any] = pipeline_out.get("dominant_methodology") or {}
     overall_synthesis = str(pipeline_out.get("overall_synthesis") or "").strip()
     top_3_claims: List[Dict[str, Any]] = pipeline_out.get("top_3_claims") or []
+    insight = str(pipeline_out.get("insight") or "").strip()
     title = topic if len(primary_articles) > 1 else str(primary.get("title") or topic).strip()
     primary_url = str(primary.get("url") or "")
     primary_domain = str(primary.get("domain") or "")
     term_refs: List[Dict[str, Any]] = pipeline_out.get("term_references") or []
     ledger = pipeline_out.get("ledger") or {}
     overall_decision = str(ledger.get("overall_decision") or "HUMAN_REVIEW_REQUIRED")
+    status_3tier = str(ledger.get("overall_status_3tier") or "hold")
+    valid_until = str(ledger.get("valid_until") or "")
     summary = ledger.get("summary") or {}
+    summary_3tier = ledger.get("summary_3tier") or {}
     claims = ledger.get("claims") or []
     evidences = ledger.get("evidences") or []
 
@@ -63,8 +69,14 @@ def build_obsidian_markdown(pipeline_out: Dict[str, Any]) -> str:
         "---",
         f"title: {_yaml_escape(f'{date_str} {title}')}",
         f"date: {_yaml_escape(date_str)}",
+        f"event_id: {_yaml_escape(event_id)}",
         f"topic: {_yaml_escape(topic)}",
         f"run_id: {_yaml_escape(run_id)}",
+        f"status: {_yaml_escape(status_3tier)}",
+        f"methodology_id: {_yaml_escape(dominant_methodology.get('methodology_id', ''))}",
+        f"methodology_name: {_yaml_escape(dominant_methodology.get('methodology_name', ''))}",
+        f"verified_at: {_yaml_escape(created_str)}",
+        f"valid_until: {_yaml_escape(valid_until)}",
         'category: "Projects/뉴스 하네스"',
         "tags:",
         "  - News_Harness",
@@ -88,19 +100,49 @@ def build_obsidian_markdown(pipeline_out: Dict[str, Any]) -> str:
         "",
         f"# {date_str} {title}",
         "",
-        f"- **주제어**: {topic}",
-        f"- **수집된 1차 출처**: {len(primary_articles) or 1}건 (대표: [{primary_domain or primary_url}]({primary_url}))" if primary_url else f"- **수집된 1차 출처**: {len(primary_articles) or 1}건",
-        f"- **최종 판정**: `{overall_decision}` (Run ID: `{run_id}`)",
+        f"- **Event ID**: `{event_id}` | **Run ID**: `{run_id}`",
+        f"- **주제어**: {topic} (1차 출처 {len(primary_articles) or 1}건)",
+        f"- **3단계 최종 상태**: `{status_3tier.upper()}` (승인 {summary_3tier.get('approved', 0)} / 불충분 {summary_3tier.get('insufficient', 0)} / 보류 {summary_3tier.get('hold', 0)}) | **유효기간**: `{valid_until}`",
         "",
         "---",
         "",
-        "## 1. 상관검색어 라우팅 및 코사인 유사도 1차 출처 요약",
+        "## 1. 앞 전처리: 기사 내용구조 판정기 (주제 + 논거) & 방법론 라우팅",
         "",
     ]
 
+    if dominant_methodology:
+        lines.extend([
+            f"- **판정된 주 구조**: **{dominant_methodology.get('structure_label', '')}** (분포: `{dominant_methodology.get('distribution', {})}`)",
+            f"- **선택된 검증 방법론**: **{dominant_methodology.get('methodology_name', '')}** (`{dominant_methodology.get('methodology_id', '')}`)",
+            f"- **방법론 적용 차이**: {dominant_methodology.get('methodology_focus', '')}",
+            "",
+            "### 검증 기획 (Planner 체크리스트)",
+        ])
+        for chk in dominant_methodology.get("planner_checklist") or []:
+            lines.append(f"- [ ] {chk}")
+        lines.append("")
+
+    if primary_articles:
+        lines.extend([
+            "### 1차 출처별 내용구조 (주제 + 논거1, 논거2...) 판정표",
+            "| # | 출처 | 유사도 | 내용구조 | 제목-본문 괴리 | 주제 문장 (Thesis) | 추출 논거 (논거1, 논거2...) |",
+            "| :---: | :--- | :---: | :--- | :---: | :--- | :--- |",
+        ])
+        for idx, pa in enumerate(primary_articles, 1):
+            sim = float(pa.get("cosine_similarity") or 0.0)
+            args_list = pa.get("arguments") or []
+            args_str = " / ".join(f"논거{j}: {a[:70]}" for j, a in enumerate(args_list[:2], 1)) or "-"
+            gap_str = "주의" if pa.get("title_body_gap") else "정상"
+            lines.append(
+                f"| P{idx} | {_md_cell(pa.get('domain'))} | {sim:.4f} "
+                f"| {_md_cell(pa.get('structure_label') or '-')} | {gap_str} "
+                f"| {_md_cell((pa.get('thesis') or pa.get('title') or '')[:90])} | {_md_cell(args_str)} |"
+            )
+        lines.append("")
+
     if routed_queries:
         lines.extend([
-            "### 검색어 라우팅 전략",
+            "### 상관검색어 라우팅 및 문건 개별 요약",
             "| 검색어 | 라우팅 채널 | 의도 |",
             "| :--- | :---: | :--- |",
         ])
@@ -112,35 +154,35 @@ def build_obsidian_markdown(pipeline_out: Dict[str, Any]) -> str:
 
     if primary_articles:
         lines.extend([
-            f"### 코사인 유사도 기반 1차 문건 ({len(primary_articles)}건) 개별 요약",
-            "| # | 출처 | 제목 | 유사도 | 매칭 검색어 | 개별 요약 |",
-            "| :---: | :--- | :--- | :---: | :--- | :--- |",
+            "| # | 출처 | 제목 | 개별 요약 |",
+            "| :---: | :--- | :--- | :--- |",
         ])
         for idx, pa in enumerate(primary_articles, 1):
             pa_title = _md_cell(pa.get("title"))
             pa_url = pa.get("url") or ""
             title_link = f"[{pa_title}]({pa_url})" if pa_url else pa_title
-            sim = float(pa.get("cosine_similarity") or 0.0)
             lines.append(
-                f"| P{idx} | {_md_cell(pa.get('domain'))} | {title_link} | {sim:.4f} "
-                f"| {_md_cell(pa.get('matched_query'))} | {_md_cell(pa.get('summary'))} |"
+                f"| P{idx} | {_md_cell(pa.get('domain'))} | {title_link} | {_md_cell(pa.get('summary'))} |"
             )
         lines.append("")
 
     lines.extend([
         "---",
         "",
-        "## 2. 선별된 핵심 주장 3가지 요약",
+        "## 2. 전체 요약 및 주장 분해 (핵심 주장 3가지)",
         "",
     ])
     if overall_synthesis:
-        lines.append(f"> **종합 요약:** {overall_synthesis}\n")
+        lines.append(f"> **전체 요약:** {overall_synthesis}\n")
     if top_3_claims:
         for idx, item in enumerate(top_3_claims, 1):
             domains = ", ".join(item.get("source_domains") or []) or "-"
-            lines.append(f"### 핵심 주장 {idx}: {item.get('claim')}")
+            ctype = item.get("claim_type") or "사실"
+            lines.append(f"### C{idx} [{ctype}]: {item.get('claim')}")
             if item.get("summary"):
                 lines.append(f"- **요약**: {item.get('summary')}")
+            if item.get("sub_check"):
+                lines.append(f"- **하위 검증 질문**: {item.get('sub_check')}")
             lines.append(f"- **관련 1차 출처**: {domains}\n")
     else:
         lines.append("- 선별된 핵심 주장 없음\n")
@@ -148,37 +190,46 @@ def build_obsidian_markdown(pipeline_out: Dict[str, Any]) -> str:
     lines.extend([
         "---",
         "",
-        "## 3. 결정론적 검증 원장 (Verification Ledger)",
+        "## 3. 결정론적 판정 원장 (3단계: 승인 / 불충분 / 보류)",
         "",
         (
-            f"- **Supported**: {summary.get('Supported', 0)} | "
-            f"**Partially Supported**: {summary.get('Partially Supported', 0)} | "
-            f"**Conflicting Evidence**: {summary.get('Conflicting Evidence', 0)} | "
-            f"**Unverifiable**: {summary.get('Unverifiable', 0)}"
+            f"- **3단계 요약**: 승인 `{summary_3tier.get('approved', 0)}` | "
+            f"불충분 `{summary_3tier.get('insufficient', 0)}` | "
+            f"보류 `{summary_3tier.get('hold', 0)}` "
+            f"*(세부: Supported {summary.get('Supported', 0)}, Partially {summary.get('Partially Supported', 0)}, "
+            f"Conflicting {summary.get('Conflicting Evidence', 0)}, Unverifiable {summary.get('Unverifiable', 0)})*"
         ),
         "",
-        "| ID | 주장 (Claim) | 판정 (Verdict) | 신뢰도 | 교차 출처 | 사유 | 사람 검토 |",
-        "| :--- | :--- | :--- | :---: | :--- | :--- | :--- |",
+        "| ID | 유형 | 주장 (Claim) | 3단계 판정 | 신뢰도 | 교차 출처 | 판정 이유 및 확인 범위 |",
+        "| :---: | :---: | :--- | :---: | :---: | :--- | :--- |",
     ])
 
     for row in claims:
         domains = ", ".join(row.get("matched_domains") or []) or "없음"
+        checked = ", ".join(row.get("checked_domains") or []) or "없음"
         conf = row.get("confidence", 0.0)
+        reason_full = f"{row.get('reason', '')} (탐색 도메인: {checked})"
         lines.append(
             f"| {_md_cell(row.get('claim_id'))} "
+            f"| `[{_md_cell(row.get('claim_type') or '사실')}]` "
             f"| {_md_cell(row.get('claim'))} "
-            f"| {_md_cell(row.get('verdict'))} "
+            f"| **{_md_cell(row.get('verdict_3tier') or row.get('verdict'))}** "
             f"| {conf:.2f} "
             f"| {_md_cell(domains)} "
-            f"| {_md_cell(row.get('reason'))} "
-            f"| {_md_cell(row.get('human_decision'))} |"
+            f"| {_md_cell(reason_full)} |"
         )
 
     lines.extend([
         "",
         "---",
         "",
-        "## 4. 숫자·날짜 정규식 원문 대조표",
+        "## 4. 인사이트 (Insight — 승인·불충분 근거 기반, 보류 제외)",
+        "",
+        insight or "- 인사이트 없음",
+        "",
+        "---",
+        "",
+        "## 5. 숫자·날짜 정규식 원문 대조표",
         "",
     ])
 
@@ -214,7 +265,7 @@ def build_obsidian_markdown(pipeline_out: Dict[str, Any]) -> str:
         "",
         "---",
         "",
-        "## 5. 용어 백과사전 참조",
+        "## 6. 용어 백과사전 참조",
         "",
     ])
 
@@ -233,7 +284,7 @@ def build_obsidian_markdown(pipeline_out: Dict[str, Any]) -> str:
         "",
         "---",
         "",
-        "## 6. 2차 독립 외부 증거 목록 (1차 출처·백과사전 제외)",
+        "## 7. 2차 독립 외부 증거 목록 (1차 출처·백과사전 제외)",
         "",
     ])
 

@@ -13,6 +13,7 @@ import re
 from typing import Any, Dict, List, Sequence, Set, Tuple, Union
 
 from collector import EvidenceItem, extract_domain
+import structure_classifier
 
 
 def sha256(s: str) -> str:
@@ -220,6 +221,7 @@ def verify_single_claim(
     claim_text: str,
     evidences: Sequence[EvidenceItem],
     primary_domain: Union[str, Sequence[str], Set[str]],
+    methodology_id: str = "",
 ) -> Dict[str, Any]:
     """단일 주장을 외부 독립 출처들과 결정론적으로 대조·판정한다."""
     claim_nouns = _extract_nouns(claim_text)
@@ -295,13 +297,45 @@ def verify_single_claim(
         reason = f"1차 출처({primary_domain}) 외 독립 외부 증거 없음"
         human_decision = "HUMAN_REVIEW_REQUIRED"
 
+    # 주장 유형 분해 ([사실]/[수치]/[인과]/[전망/평가]/[인용]) 및 3단계 판정 매핑 (승인/불충분/보류)
+    ctype_info = structure_classifier.classify_claim_type(claim_text)
+    claim_type = ctype_info["claim_type"]
+    sub_check = ctype_info["sub_check"]
+    has_regex_match = any(rc.get("status") == "MATCH" for rc in regex_comparisons)
+    checked_domains = sorted({ev.domain for ev in ext_evidences if ev.domain})
+
+    if verdict in ("Conflicting Evidence", "Unverifiable"):
+        verdict_3tier = "보류 (Hold)"
+        status_3tier = "hold"
+    elif verdict == "Partially Supported":
+        verdict_3tier = "불충분 (Insufficient)"
+        status_3tier = "insufficient"
+    else:
+        # Supported라도 방법론/유형별 엄격 게이트 적용
+        if methodology_id == "NUMERIC_BENCHMARK_AUDIT" and regex_comparisons and not has_regex_match:
+            verdict_3tier = "불충분 (Insufficient)"
+            status_3tier = "insufficient"
+            reason += " (수치·기준 정규식 원문 미일치로 불충분 처리)"
+        elif claim_type == "전망/평가":
+            verdict_3tier = "불충분 (Insufficient)"
+            status_3tier = "insufficient"
+            reason += " (전망/평가 주장은 사실 단정 대신 근거 평가로 분류)"
+        else:
+            verdict_3tier = "승인 (Approved)"
+            status_3tier = "approved"
+
     return {
         "claim_id": claim_id,
         "claim": claim_text,
+        "claim_type": claim_type,
+        "sub_check": sub_check,
         "verdict": verdict,
+        "verdict_3tier": verdict_3tier,
+        "status_3tier": status_3tier,
         "confidence": conf,
         "reason": reason,
         "matched_domains": matched_domains,
+        "checked_domains": checked_domains,
         "evidence_ids": matched_ids,
         "regex_comparisons": regex_comparisons,
         "adversarial_flags": flags,
@@ -315,6 +349,7 @@ def verify_claims(
     evidences: Sequence[EvidenceItem],
     primary_url: str,
     primary_domain: Union[str, Sequence[str], Set[str]] = "",
+    methodology_id: str = "",
 ) -> Dict[str, Any]:
     """전체 주장 목록에 대해 결정론적 검증 원장(Ledger)을 생성한다."""
     if isinstance(primary_domain, str):
@@ -322,12 +357,17 @@ def verify_claims(
     else:
         dom = [str(d) for d in primary_domain if d] or extract_domain(primary_url)
     rows = [
-        verify_single_claim(f"C{i}", c, evidences, dom)
+        verify_single_claim(f"C{i}", c, evidences, dom, methodology_id=methodology_id)
         for i, c in enumerate(claims, 1)
     ]
 
     summary_keys = ["Supported", "Partially Supported", "Conflicting Evidence", "Unverifiable"]
     summary = {k: sum(1 for r in rows if r["verdict"] == k) for k in summary_keys}
+    summary_3tier = {
+        "approved": sum(1 for r in rows if r["status_3tier"] == "approved"),
+        "insufficient": sum(1 for r in rows if r["status_3tier"] == "insufficient"),
+        "hold": sum(1 for r in rows if r["status_3tier"] == "hold"),
+    }
 
     decisions = {r["human_decision"] for r in rows}
     if "HUMAN_REVIEW_REQUIRED" in decisions or not rows:
@@ -337,12 +377,27 @@ def verify_claims(
     else:
         overall_decision = "AUTO_OK"
 
+    if summary_3tier["hold"] > 0 or not rows:
+        overall_status_3tier = "hold"
+    elif summary_3tier["insufficient"] > 0:
+        overall_status_3tier = "insufficient"
+    else:
+        overall_status_3tier = "approved"
+
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    ttl_days = 1 if methodology_id == "TIMELINE_LINEAGE_CHECK" else 7
+    valid_until = (now_utc + datetime.timedelta(days=ttl_days)).strftime("%Y-%m-%d")
+
     return {
         "primary_url": primary_url,
         "primary_domain": dom,
-        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
+        "methodology_id": methodology_id,
+        "timestamp": now_utc.isoformat().replace("+00:00", "Z"),
+        "valid_until": valid_until,
         "overall_decision": overall_decision,
+        "overall_status_3tier": overall_status_3tier,
         "summary": summary,
+        "summary_3tier": summary_3tier,
         "claims": rows,
         "evidences": [
             {"id": ev.id, "domain": ev.domain, "url": ev.url, "title": ev.title}
