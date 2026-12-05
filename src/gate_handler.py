@@ -83,7 +83,17 @@ def _builtin_domain_check(
     if found_aliases:
         return {"verdict": "HOLD_ALIAS", "note": f"별칭 통일 필요: {', '.join(found_aliases)}"}
 
-    # 2) DuckDB regex 규칙 / 예외 차단 패턴 검사
+    # 2) 한국어 문법 결정론적 게이트 (korean_grammar)
+    try:
+        import korean_grammar as _kg
+        kg_res = _kg.correct(t)
+        if kg_res.get("verdict") != "PASS":
+            viol = ", ".join(v["rule"] for v in kg_res["gate1"]["violations"])
+            return {"verdict": kg_res["verdict"], "note": f"한국어 문법 게이트 차단: {viol}"}
+    except Exception:
+        pass
+
+    # 3) DuckDB regex 규칙 / 예외 차단 패턴 검사
     for r in (rules or []):
         if r.get("enabled", True) and r.get("condition_type") == "regex_text" and r.get("pattern"):
             if re.search(r["pattern"], t):
