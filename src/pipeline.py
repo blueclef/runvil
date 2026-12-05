@@ -27,9 +27,13 @@ sys.path.insert(0, str(ROOT / "src"))
 
 import collector  # noqa: E402
 import duckdb_saver  # noqa: E402
+import fermi_estimator  # noqa: E402
+import gate_handler  # noqa: E402
 import obsidian_saver  # noqa: E402
+import review_gate  # noqa: E402
 import runtime  # noqa: E402
 import structure_classifier  # noqa: E402
+import trend_memory  # noqa: E402
 import verifier  # noqa: E402
 
 
@@ -216,6 +220,69 @@ def run_pipeline(topic: str, min_primary: int = 5, dry_run: bool = False, save_o
             print(f"      * [{rc['kind']}] '{rc['raw_token']}' -> {rc['status']} (매칭 {len(rc['evidence_matches'])}건)")
 
     run_id = hashlib.sha256(f"{topic}|{articles[0].url}|{ledger['timestamp']}".encode("utf-8")).hexdigest()[:12]
+    primary_articles_dicts = [
+        {
+            "title": a.title,
+            "url": a.url,
+            "domain": a.domain,
+            "cosine_similarity": a.cosine_similarity,
+            "matched_query": a.matched_query,
+            "route_channel": a.route_channel,
+            "summary": a.summary,
+            "structure_type": st.structure_type,
+            "structure_label": st.structure_label,
+            "thesis": st.thesis,
+            "arguments": st.arguments,
+            "title_body_gap": st.title_body_gap,
+            "methodology_name": st.methodology_name,
+        }
+        for a, st in zip(articles, structures)
+    ]
+
+    # Stage 4.5: DuckDB-connected Dual-Gate Review (Rule Gate + Exception Gate)
+    thesis_line = overall_synthesis or (structures[0].thesis if structures else topic)
+    workers_out = review_gate.evaluate_article_workers(
+        thesis=thesis_line,
+        ledger=ledger,
+        primary_articles=primary_articles_dicts,
+    )
+    db_rules = duckdb_saver.load_review_rules(domain="article")
+    db_exceptions = duckdb_saver.load_review_exceptions(domain="article")
+    context_text = " ".join([thesis_line] + claims + [a.title for a in articles])
+    claim_types = [str(r.get("claim_type") or "") for r in ledger.get("claims") or []]
+    review_result = review_gate.review_with_dual_gates(
+        thesis=thesis_line,
+        domain="article",
+        workers_output=workers_out,
+        rules=db_rules,
+        exceptions=db_exceptions,
+        context_text=context_text,
+        claim_types=claim_types,
+        model_tier="MID",
+    )
+    handler_res = gate_handler.run_gate_pipeline(thesis_line, domain="ECON", max_fix=3)
+    review_result["gate_handler"] = handler_res
+    print(
+        f"[Stage 4.5] 이중 게이트 검수 (DuckDB 규칙 {len(db_rules)}건 / 예외 {len(db_exceptions)}건): "
+        f"RuleGate={'PASS' if review_result['rule_gate_passed'] else 'HOLD'} | "
+        f"ExceptionGate={'PASS' if review_result['exception_gate_passed'] else 'HOLD'} | "
+        f"Handler={handler_res['verdict']}(교정 {len(handler_res['fixes'])}건) "
+        f"-> 최종 {review_result['verdict']} (Holds: {len(review_result['holds'])}건)"
+    )
+
+    # Stage 4.6: Trend Chunk Memory (패턴 매칭 및 사이클 단계 추정 — 사실 아닌 추정, 항상 HOLD)
+    db_trend_patterns = duckdb_saver.load_trend_patterns()
+    trend_chunk_text = " ".join([topic, thesis_line] + claims + [a.summary or a.title for a in articles])
+    trend_res = trend_memory.analyze_trend_chunk(trend_chunk_text, patterns=db_trend_patterns)
+    print(
+        f"[Stage 4.6] 트렌드 청크 메모리 (추정·HOLD): 매칭 패턴 {len(trend_res['hits'])}건 "
+        f"| 단계 추정: {trend_res['cycle_stage']['stage']}"
+    )
+
+    # Stage 4.7: Fermi Annotations (본문 아님 — 근거 불충분/보류 수치에 대한 주석란 가늠)
+    fermi_notes = fermi_estimator.auto_fermi_annotations(ledger)
+    print(f"[Stage 4.7] 페르미 추정 주석란 (본문 아님): {len(fermi_notes)}건 생성")
+
     pipeline_out = {
         "run_id": run_id,
         "event_id": event_id,
@@ -227,24 +294,7 @@ def run_pipeline(topic: str, min_primary: int = 5, dry_run: bool = False, save_o
             "url": articles[0].url,
             "domain": articles[0].domain,
         },
-        "primary_articles": [
-            {
-                "title": a.title,
-                "url": a.url,
-                "domain": a.domain,
-                "cosine_similarity": a.cosine_similarity,
-                "matched_query": a.matched_query,
-                "route_channel": a.route_channel,
-                "summary": a.summary,
-                "structure_type": st.structure_type,
-                "structure_label": st.structure_label,
-                "thesis": st.thesis,
-                "arguments": st.arguments,
-                "title_body_gap": st.title_body_gap,
-                "methodology_name": st.methodology_name,
-            }
-            for a, st in zip(articles, structures)
-        ],
+        "primary_articles": primary_articles_dicts,
         "overall_synthesis": overall_synthesis,
         "top_3_claims": top3_items[:3],
         "claims": claims,
@@ -253,6 +303,9 @@ def run_pipeline(topic: str, min_primary: int = 5, dry_run: bool = False, save_o
             for t in term_refs
         ],
         "ledger": ledger,
+        "review_result": review_result,
+        "trend_memory": trend_res,
+        "fermi_annotations": fermi_notes,
         "insight": insight,
         "at": now_dt.isoformat(),
     }

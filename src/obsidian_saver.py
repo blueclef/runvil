@@ -223,13 +223,101 @@ def build_obsidian_markdown(pipeline_out: Dict[str, Any]) -> str:
         "",
         "---",
         "",
-        "## 4. 인사이트 (Insight — 승인·불충분 근거 기반, 보류 제외)",
+        "## 4. 이중 게이트 검수 결과 (DuckDB 규칙 게이트 + 예외 게이트)",
+        "",
+    ])
+
+    review_res = pipeline_out.get("review_result") or {}
+    if review_res:
+        rg_str = "PASS" if review_res.get("rule_gate_passed") else "HOLD"
+        eg_str = "PASS" if review_res.get("exception_gate_passed") else "HOLD"
+        lines.extend([
+            f"- **최종 게이트 판정**: `{review_res.get('verdict', 'HOLD')}` (규칙 게이트: `{rg_str}` | 예외 게이트: `{eg_str}` | 교정 한도: `{review_res.get('correction_budget', 3)}회`)",
+            f"- **인간 게이트**: {review_res.get('human_gate', '')}",
+            "",
+            "| 워커 (Worker) | 통과 여부 | 판정 사유 |",
+            "| :--- | :---: | :--- |",
+        ])
+        for wname, winfo in (review_res.get("workers") or {}).items():
+            w_ok = "PASS" if winfo.get("pass") else "HOLD"
+            lines.append(f"| `{_md_cell(wname)}` | `{w_ok}` | {_md_cell(winfo.get('reason'))} |")
+        holds = review_res.get("holds") or []
+        if holds:
+            lines.append("")
+            lines.append("**차단 사유 (HOLDs):**")
+            for h in holds:
+                lines.append(f"- {h}")
+        applied_ex = review_res.get("applied_exceptions") or []
+        if applied_ex:
+            lines.append("")
+            lines.append("**적용된 예외 규칙:**")
+            for ex in applied_ex:
+                lines.append(f"- `{ex.get('exception_id')}` ({ex.get('override_action')}): {ex.get('reason')}")
+    else:
+        lines.append("- 이중 게이트 검수 정보 없음")
+
+    lines.extend([
+        "",
+        "---",
+        "",
+        "## 5. 트렌드 청크 메모리 (동역학 패턴 추정 · HOLD)",
+        "",
+    ])
+
+    trend_mem = pipeline_out.get("trend_memory") or {}
+    if trend_mem:
+        cs = trend_mem.get("cycle_stage") or {}
+        lines.extend([
+            f"- **사이클 단계 추정 (`HOLD`)**: {cs.get('stage', '불명')} — {cs.get('reason', '')}",
+            f"- **확실성**: {cs.get('certainty', '추정 (사실 확정 금지)')}",
+            "",
+        ])
+        hits = trend_mem.get("hits") or []
+        if hits:
+            lines.extend([
+                "| 패턴 ID | 패턴명 | 감지 신호 |",
+                "| :--- | :--- | :--- |",
+            ])
+            for h in hits:
+                lines.append(
+                    f"| `{_md_cell(h.get('pattern'))}` | {_md_cell(h.get('name'))} | {_md_cell(', '.join(h.get('found') or []))} |"
+                )
+        else:
+            lines.append("- 이번 청크에서 감지된 트렌드 패턴 없음")
+    else:
+        lines.append("- 트렌드 메모리 분석 정보 없음")
+
+    lines.extend([
+        "",
+        "---",
+        "",
+        "## 6. 페르미 추정 주석란 (본문 아님 · FERMI_ANNOTATION_NOT_FACT)",
+        "",
+    ])
+
+    fermi_notes = pipeline_out.get("fermi_annotations") or []
+    if fermi_notes:
+        lines.append("> [!WARNING] 아래 내용은 본문이 아닌 페르미 가늠 주석입니다. 확정 수치가 아니며 본문 숫자를 덮어쓰지 않습니다.\n")
+        for idx, fn in enumerate(fermi_notes, 1):
+            lines.append(f"### 주석 {idx}: {fn.get('label')}")
+            lines.append(f"- **계산 과정**: {fn.get('calculation')}")
+            lines.append(f"- **가늠 결과**: {fn.get('result')}")
+            lines.append(f"- **불확실성**: {fn.get('uncertainty')}")
+            lines.append(f"- **해석 주의**: {fn.get('implication')}\n")
+    else:
+        lines.append("- 이번 실행에서 생성된 페르미 주석 없음")
+
+    lines.extend([
+        "",
+        "---",
+        "",
+        "## 7. 인사이트 (Insight — 승인·불충분 근거 기반, 보류 제외)",
         "",
         insight or "- 인사이트 없음",
         "",
         "---",
         "",
-        "## 5. 숫자·날짜 정규식 원문 대조표",
+        "## 8. 숫자·날짜 정규식 원문 대조표",
         "",
     ])
 
@@ -265,7 +353,7 @@ def build_obsidian_markdown(pipeline_out: Dict[str, Any]) -> str:
         "",
         "---",
         "",
-        "## 6. 용어 백과사전 참조",
+        "## 9. 용어 백과사전 참조",
         "",
     ])
 
@@ -284,7 +372,7 @@ def build_obsidian_markdown(pipeline_out: Dict[str, Any]) -> str:
         "",
         "---",
         "",
-        "## 7. 2차 독립 외부 증거 목록 (1차 출처·백과사전 제외)",
+        "## 10. 2차 독립 외부 증거 목록 (1차 출처·백과사전 제외)",
         "",
     ])
 
