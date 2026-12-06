@@ -112,21 +112,21 @@ class AbstractVerificationHarness:
         if not self.target.findings:
             return GateResult("S2", Verdict.HOLD, "No findings, no graph.")
         self.graph_nodes = [f.id for f in self.target.findings]
-        edges: List[str] = []
-        # 1) Finding -> Evidence edges
+        ev_edges: List[str] = []
+        rel_edges: List[str] = []
         for f in self.target.findings:
-            edges.append(f"{f.id} -> evidence({len(f.evidence)})")
-        # 2) Finding -> Finding relation edges (shared evidence or sequential dependency)
+            ev_edges.append(f"{f.id} -> evidence({len(f.evidence)})")
         for i in range(len(self.target.findings)):
             for j in range(i + 1, len(self.target.findings)):
                 fi, fj = self.target.findings[i], self.target.findings[j]
                 shared_ev = set(fi.evidence) & set(fj.evidence)
                 if shared_ev:
-                    edges.append(f"{fi.id} <-> {fj.id} (shared_evidence={len(shared_ev)})")
-        self.graph_edges = edges
+                    rel_edges.append(f"{fi.id} <-> {fj.id} (shared_evidence={len(shared_ev)})")
+        self.graph_edges = ev_edges + rel_edges
+        self.graph_edge_breakdown = {"claim_to_evidence": len(ev_edges), "claim_to_claim": len(rel_edges)}
         return GateResult(
             "S2", Verdict.PASS,
-            f"Graph built: {len(self.graph_nodes)} nodes, {len(self.graph_edges)} edges",
+            f"Graph built: {len(self.graph_nodes)} nodes, {len(self.graph_edges)} edges (주장→증거 {len(ev_edges)}개 + 주장↔주장 공유증거 {len(rel_edges)}개)",
         )
 
     def s3_inject_rules(self) -> GateResult:
@@ -249,7 +249,11 @@ class AbstractVerificationHarness:
             "holds": len(holds),
             "gates": self.gates,
             "denominators": denom,
-            "graph": {"nodes": self.graph_nodes, "edges": self.graph_edges},
+            "graph": {
+                "nodes": self.graph_nodes,
+                "edges": self.graph_edges,
+                "breakdown": getattr(self, "graph_edge_breakdown", {}),
+            },
         }
 
 

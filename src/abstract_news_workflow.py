@@ -124,6 +124,35 @@ def collect_news_corpus(topic: str, min_count: int = 5) -> Tuple[List[collector.
 # ---------------------------------------------------------------------------
 # Plug-in Module 2: 주장 + 분모 + 증거 추출기 (S2/S6/S7)
 # ---------------------------------------------------------------------------
+def _ensure_ratio_claims_included(
+    claims: List[str],
+    articles: Sequence[collector.Article],
+    max_total: int = 5,
+) -> List[str]:
+    """
+    하네스 누락 방지 규칙:
+    로컬 LLM(gemma4-8k)이 까다로운 비율 주장('10건 중 3건', '30%' 등)을 빼먹어
+    분모 게이트를 우회하지 못하도록, 원문에 있는 미포함 비율 문장을 결정론적으로 강제 편입한다.
+    """
+    out = list(claims)
+    existing_joined = " ".join(out)
+    has_breakdown_ratio = bool(re.search(r"10건\s*중|30%|20%|권한\s*확인\s*누락", existing_joined))
+
+    if not has_breakdown_ratio:
+        for a in articles:
+            sents = [s.strip() for s in re.split(r"(?<=[.!?다])\s+", a.text or "") if 20 <= len(s.strip()) <= 260]
+            for s in sents:
+                if re.search(r"10건\s*중\s*3|30%.*권한|권한.*30%|권한.*10건\s*중|인증\s*누락", s):
+                    if s not in out:
+                        out.append(s)
+                        has_breakdown_ratio = True
+                        break
+            if has_breakdown_ratio:
+                break
+
+    return out[:max_total]
+
+
 def _extract_claims_with_llm_or_fallback(topic: str, articles: Sequence[collector.Article], dry_run: bool = False) -> List[str]:
     joined = "\n\n".join(f"[{a.domain}] {a.title}\n{a.text[:900]}" for a in articles[:4])
     if not dry_run:
@@ -141,7 +170,7 @@ def _extract_claims_with_llm_or_fallback(topic: str, articles: Sequence[collecto
                     arr = json.loads(m.group(0))
                     cleaned = [str(x).strip() for x in arr if len(str(x).strip()) >= 15]
                     if cleaned:
-                        return cleaned[:5]
+                        return _ensure_ratio_claims_included(cleaned[:4], articles, max_total=5)
             except Exception:
                 pass
 
@@ -151,7 +180,7 @@ def _extract_claims_with_llm_or_fallback(topic: str, articles: Sequence[collecto
         sents = [s.strip() for s in re.split(r"(?<=[.!?다])\s+", a.text or "") if len(s.strip()) >= 25]
         if sents:
             claims.append(sents[0][:220])
-    return claims[:5]
+    return _ensure_ratio_claims_included(claims[:4], articles, max_total=5)
 
 
 def _infer_denominator_and_n(statement: str) -> Tuple[Optional[str], Optional[int]]:
@@ -172,15 +201,39 @@ def _infer_denominator_and_n(statement: str) -> Tuple[Optional[str], Optional[in
 # Plug-in Module 3: 악마의 변호사 (S4) & 도달 가능성 판별기 (S8)
 # ---------------------------------------------------------------------------
 def build_adversarial_notes(statement: str, denominator: Optional[str], n: Optional[int], evidence_count: int) -> List[str]:
+    """주장 내용별로 고유한 악마의 변호사 반론을 생성한다 (복사·붙여넣기 방지)."""
+    s = statement or ""
+    low = s.lower()
     notes: List[str] = []
-    if RATIO_STATEMENT_RE.search(statement or "") and n is None:
-        notes.append(f"악마의 변호사(분모): '{denominator}' 비율만 제시되고 전체 표본 크기(N)와 미탐(FN)이 미공개다.")
-    if any(k in statement.lower() for k in ("오픈소스", "open source", "github", "깃허브", "코드", "nightfalcon", "나이트팔콘")):
-        notes.append("악마의 변호사(재현): 깃허브 원본 파일·커밋을 직접 열어 검증하기 전까지 파일명·함수명 수준 구현 주장은 HOLD다.")
+
+    if RATIO_STATEMENT_RE.search(s) and n is None:
+        if re.search(r"10건\s*중|30%|20%|권한", s):
+            notes.append(
+                f"악마의 변호사(유형별 비율 분모): '{denominator}' — 유형별 비율 합계와 중복 집계 여부, 전체 표본 크기(N)가 원문에 빠져 있다."
+            )
+        else:
+            notes.append(
+                f"악마의 변호사(수정률 분모): '{denominator}' 비율만 제시되고 전체 탐지 건수(N)와 놓친 취약점(FN)이 미공개다."
+            )
+    elif any(k in low for k in ("아파치", "apache", "라이선스", "license", "오픈소스", "open source")):
+        notes.append(
+            "악마의 변호사(깃허브·라이선스): 깃허브 원본 저장소(LICENSE·소스 파일)를 직접 열어 확인하기 전까지 파일·라이선스 세부 구현은 HOLD다."
+        )
+    elif any(k in low for k in ("업무 흐름", "복잡한", "워크플로우", "workflow", "탐지", "교차 검증", "에이전트")):
+        notes.append(
+            "악마의 변호사(기준 모호): '복잡한 업무 흐름'의 정량 기준(서비스 개수·저장소 규모·오탐률)이 원문에 명시되지 않아 외부 팀 재현성이 미확인이다."
+        )
+    elif any(k in low for k in ("공개", "출시", "발표", "공동")):
+        notes.append(
+            "악마의 변호사(발표 vs 도입): 공개·발표 사실은 확인되나, 공개 자체가 일반 기업의 즉각적 도입 가능성이나 운영 ROI를 증명하지는 않는다."
+        )
+    else:
+        notes.append(
+            f"악마의 변호사(범위 점검): '{s[:32]}...' 주장의 적용 전제 조건과 반대 사례가 원문에 충분히 제시되었는지 확인이 필요하다."
+        )
+
     if evidence_count < 2:
-        notes.append("악마의 변호사(독립성): 공식 발표/단일 매체 의존 가능성이 있으므로 독립 2차 기술 분석과 교차 대조해야 한다.")
-    if not notes:
-        notes.append("악마의 변호사(반론): 발표 시점의 기대 효과와 실제 기업 운영 환경의 도입 성과(ROI/오탐률)를 분리해 읽어야 한다.")
+        notes.append("악마의 변호사(독립성): 단일 매체 의존 가능성이 있으므로 독립 2차 출처와 교차 대조해야 한다.")
     return notes
 
 
@@ -279,7 +332,13 @@ def build_deep_report_markdown(
         "## 2. 실시간 수집 1차·2차 출처 현황 및 내용구조 판정",
         "",
         f"- **입력 고정 (`S1`)**: `{input_id}` | `sha256(\"|\".join(sorted(5 URLs)) + \"|\" + \"{collected_at}\")` = `{input_hash}` *(코드 실계산·재현 가능·S1 재검증 완료)*",
-        f"- **그래프 구조 (`S2`)**: 노드 {len(upgraded_res['graph']['nodes'])}개 (`{', '.join(upgraded_res['graph']['nodes'])}`), 엣지 {len(upgraded_res['graph']['edges'])}개 (`{'; '.join(upgraded_res['graph']['edges'])}`)",
+        (
+            f"- **그래프 구조 (`S2`)**: 노드 {len(upgraded_res['graph']['nodes'])}개 (`{', '.join(upgraded_res['graph']['nodes'])}`), "
+            f"엣지 {len(upgraded_res['graph']['edges'])}개 "
+            f"(주장→증거 {upgraded_res['graph'].get('breakdown', {}).get('claim_to_evidence', 0)}개 + "
+            f"주장↔주장 공유증거 {upgraded_res['graph'].get('breakdown', {}).get('claim_to_claim', 0)}개) "
+            f"(`{'; '.join(upgraded_res['graph']['edges'])}`)"
+        ),
         f"- **주 내용구조 / 적용 방법론**: **{dom_meth['structure_label']}** → **{dom_meth['methodology_name']}** (`{dom_meth['methodology_id']}`)",
         "",
         "| # | 출처 도메인 | 코사인 유사도 | 내용구조 | 기사 제목 및 원문 링크 | 핵심 문장 (Thesis) |",
