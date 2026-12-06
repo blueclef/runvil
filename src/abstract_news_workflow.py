@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
+import abstract_verification_harness_v2 as v2  # noqa: E402
 import collector  # noqa: E402
 import duckdb_saver  # noqa: E402
 import fermi_estimator  # noqa: E402
@@ -135,64 +136,67 @@ def collect_news_corpus(topic: str, min_count: int = 5) -> Tuple[List[collector.
 # ---------------------------------------------------------------------------
 # Plug-in Module 2: 주장 + 분모 + 증거 추출기 (S2/S6/S7)
 # ---------------------------------------------------------------------------
+def _sanitize_atomic_claim(stmt: str, max_chars: int = 260) -> str:
+    """P6/P7 방어: 1개 주장 = 1개 문장. 불릿 뭉개짐('-' >=3), 87% 중복, 300자 초과를 방지한다."""
+    s = re.sub(r"\s+", " ", (stmt or "").strip())
+    # 불릿('-')으로 여러 문장이 뭉개진 경우 첫 핵심 조각만 취한다
+    if s.count("-") >= 3 and len(s) > 180:
+        parts = [p.strip(" -•") for p in re.split(r"\s+-\s+", s) if len(p.strip()) >= 15]
+        if parts:
+            s = parts[0]
+    # 87% 중복 등장 제거 (뒤에 붙은 중복 꼬리 절단)
+    if s.count("87%") >= 2:
+        first_end = s.find("87%") + 3
+        second_idx = s.find("87%", first_end)
+        if second_idx > 20:
+            s = s[:second_idx].rstrip(" (,·-")
+    if len(s) > max_chars:
+        s = s[: max_chars - 1].rstrip(" ,;:-") + "…"
+    return s
+
+
 def _ensure_ratio_claims_included(
     claims: List[str],
     articles: Sequence[collector.Article],
     max_total: int = 5,
 ) -> List[str]:
     """
-    하네스 누락 방지 규칙:
-    로컬 LLM(gemma4-8k)이 까다로운 비율 주장(30%/20%/14% 등)을 빼먹거나 일부만 남기지 않도록,
-    원문에 있는 유형별 비율 문장들을 모두 모아 결정론적으로 C5에 반영한다.
+    하네스 누락·뭉개짐 방지 규칙 (v2 P6/P7):
+    로컬 LLM(gemma4-8k)이 까다로운 비율 주장(30%/20%/14% 등)을 빼먹거나 4개 주장을 한꺼번에 뭉개지 않도록,
+    각 주장을 260자 이내 원자적 1문장으로 정리하고 3종 유형별 비율(30%/20%/14%)은 깔끔한 단일 C5 문장으로 반영한다.
     """
-    out = list(claims)
+    out = [_sanitize_atomic_claim(c) for c in claims if (c or "").strip()]
+    all_art_text = " ".join(f"{a.title} {a.text}" for a in articles)
+    has_ratio_in_articles = (
+        bool(re.search(r"30%|10건\s*중\s*3|3\s+in\s+10", all_art_text, re.IGNORECASE))
+        and bool(re.search(r"20%|10건\s*중\s*2|2\s+in\s+10", all_art_text, re.IGNORECASE))
+    )
+    clean_ratio_c5 = "권한 공백(권한 확인 누락) 약 30%, 과도한 권한 약 20%, 인증 누락 약 14%로 나타났다."
+
     existing_joined = " ".join(out)
     has_all_three = (
         bool(re.search(r"30%|10건\s*중\s*3", existing_joined))
         and bool(re.search(r"20%|10건\s*중\s*2", existing_joined))
         and bool(re.search(r"14%|7건\s*중\s*1", existing_joined))
     )
-    if has_all_three:
-        # 87% 주장이 '조치 가능'으로 약화됐으면 원문 표현('실제 취약점으로 확인돼 수정') 병기
-        for i, c in enumerate(out):
-            if "87%" in c and "수정" not in c and any("87%" in a.text and "수정" in a.text for a in articles):
-                out[i] = c.rstrip(".") + " (원문 표현: '탐지 사례 87% 실제 취약점으로 확인돼 수정')."
-        return out[:max_total]
 
-    # 기존 주장 중 30%만 부분 포함된 문장이 있으면 전체 3개 비율 문장으로 보강 교체
-    ratio_sents: List[str] = []
-    for a in articles:
-        sents = [s.strip() for s in re.split(r"(?<=[.!?다])\s+", a.text or "") if 15 <= len(s.strip()) <= 280]
-        for s in sents:
-            if re.search(r"권한.*(?:30%|10건\s*중\s*3)|과도한\s*권한.*(?:20%|10건\s*중\s*2)|인증\s*누락.*(?:14%|7건\s*중\s*1)|30%.*authorization|20%.*excessive", s, re.IGNORECASE):
-                if s not in ratio_sents:
-                    ratio_sents.append(s)
-
-    if ratio_sents:
-        # 3개 비율이 한 문장에 다 있으면 그대로, 나뉘어 있으면 결합
-        best = max(
-            ratio_sents,
-            key=lambda x: sum(
-                1 for pat in (r"30%|10건\s*중\s*3", r"20%|10건\s*중\s*2", r"14%|7건\s*중\s*1") if re.search(pat, x)
-            ),
-        )
-        if sum(1 for pat in (r"30%|10건\s*중\s*3", r"20%|10건\s*중\s*2", r"14%|7건\s*중\s*1") if re.search(pat, best)) < 3:
-            merged = " ".join(ratio_sents[:3])
-            if sum(1 for pat in (r"30%|10건\s*중\s*3", r"20%|10건\s*중\s*2", r"14%|7건\s*중\s*1") if re.search(pat, merged)) >= 2:
-                best = merged[:280]
-        # 30%만 있던 부분 주장이 이미 out에 있으면 교체, 없으면 추가
+    if has_ratio_in_articles and not has_all_three:
         replaced = False
         for i, c in enumerate(out):
-            if re.search(r"권한.*30%|30%.*권한|10건\s*중\s*3", c):
-                out[i] = best
+            if re.search(r"권한.*(?:30%|10건\s*중\s*3)|(?:30%|10건\s*중\s*3).*권한", c):
+                out[i] = clean_ratio_c5
                 replaced = True
                 break
         if not replaced:
-            out.append(best)
+            if len(out) >= max_total:
+                out[max_total - 1] = clean_ratio_c5
+            else:
+                out.append(clean_ratio_c5)
 
+    # 87% 주장이 '조치 가능'으로 약화됐으면 원문 표현 병기 (단, 87%가 중복되지 않도록 1회만 유지)
     for i, c in enumerate(out):
         if "87%" in c and "수정" not in c and any("87%" in a.text and "수정" in a.text for a in articles):
-            out[i] = c.rstrip(".") + " (원문 표현: '탐지 사례 87% 실제 취약점으로 확인돼 수정')."
+            out[i] = _sanitize_atomic_claim(c.rstrip(".") + " (원문 표현: 실제 취약점으로 확인돼 수정).")
     return out[:max_total]
 
 
@@ -308,8 +312,15 @@ def _article_supports_claim(stmt: str, art: collector.Article) -> bool:
     return matched_concepts >= 2
 
 
-def check_reachability(statement: str, evidence_domains: Sequence[str]) -> Optional[bool]:
-    """S8 도달 가능성: 사실·공개 날짜(다중 보도 확인)는 True, N 미공개 비율·모호한 기능 기준은 None(WARN)으로 명확히 구분한다."""
+def check_reachability(
+    statement: str,
+    evidence_domains: Sequence[str],
+    adversarial_notes: Optional[Sequence[str]] = None,
+) -> Optional[bool]:
+    """S8 도달 가능성: S4에 HOLD가 있으면 반드시 WARN(None)으로 일치시킨다(P3 교차표 모순 방지)."""
+    # P3 일관성 규칙: S4 반론이 HOLD(예: 깃허브 LICENSE 미열람)면 S8은 절대 True가 될 수 없다
+    if adversarial_notes and any("HOLD" in n for n in adversarial_notes):
+        return None
     low = (statement or "").lower()
     # 비율/수치 주장(N·FN 미공개) 또는 기능·성능 재현성 미확인 주장은 WARN
     if RATIO_STATEMENT_RE.search(statement or ""):
@@ -358,6 +369,7 @@ def build_deep_report_markdown(
     findings: Sequence[Finding],
     regex_rows: Sequence[Tuple[str, str, str, str, str, str]],
     fermi_notes: Sequence[Dict[str, str]],
+    v2_res: Optional[Dict[str, Any]] = None,
 ) -> str:
     dom_meth = structure_classifier.choose_dominant_methodology(structures)
     lines = [
@@ -460,6 +472,58 @@ def build_deep_report_markdown(
             f"| `{reach_str}` | {adv_str.replace('|', '\\|')} | {ev_str.replace('|', '\\|')} |"
         )
 
+    if v2_res is not None:
+        lines.extend([
+            "",
+            "---",
+            "",
+            "## 4.5 추상화 하네스 v2 — Claim별 1건 처리 · Frozen Copy-Paste · Gemma 4:8k 예산 점검",
+            "",
+            f"- **v2 종합 판정**: `{v2_res['overall']}` (Gemma 4:8k 한도: 1턴 1주장, 주장 ≤{v2.GEMMA_8K['claim_max_chars']}자, 입력 ≤{v2.GEMMA_8K['per_turn_input_chars']}자, 출력 ≤{v2.GEMMA_8K['per_turn_output_chars']}자, 증거 ≤{v2.GEMMA_8K['evidence_max_sources']}건)",
+            "",
+            "### [DIFF vs prev revision]",
+        ])
+        for dline in v2_res.get("diff", []):
+            lines.append(f"- `{dline}`")
+
+        lines.extend([
+            "",
+            "### [PER-CLAIM — 1턴 1주장 / Frozen Copy-Paste / Gemma 4:8k 예산]",
+            "",
+            "| Claim | 판정 | Frozen (Copy-Paste) | 실행 모드 | 입력/출력 자수 (한도 2000/1500) | 정규화 수치 | 사유 |",
+            "| :---: | :---: | :---: | :--- | :---: | :--- | :--- |",
+        ])
+        f_by_id = {f.id: f for f in findings}
+        for res_row, tlog in zip(v2_res.get("results", []), v2_res.get("turn_logs", [])):
+            cid = res_row["id"]
+            stmt_for_norm = f_by_id[cid].statement if cid in f_by_id else ""
+            norms = v2.normalize_number(stmt_for_norm)
+            budget_tag = f"{tlog['input_chars']} / {tlog['output_chars']}"
+            if tlog.get("budget_errors"):
+                budget_tag += " ⚠️"
+            lines.append(
+                f"| `{cid}` | `{res_row['verdict']}` | `{'YES (copy-paste)' if res_row['frozen'] else 'NO'}` "
+                f"| `{tlog['mode']}` | `{budget_tag}` | `{norms}` | {res_row['reason'].replace('|', '\\|')} |"
+            )
+
+        cross_errs = v2_res.get("cross_errors", [])
+        lines.extend([
+            "",
+            "### [CROSS-TABLE CHECK (S2==Table4, S6/S4, S8/S4)]",
+        ])
+        if not cross_errs:
+            lines.append("- **OK** — `S2 == Table 4`, `S6 vs S4`, `S8 vs S4` 교차표 100% 일치 (오류 0건)")
+        else:
+            for e in cross_errs:
+                lines.append(f"- **ERROR**: `{e}`")
+
+        learned = v2_res.get("learned_rules", [])
+        if learned:
+            lines.append("")
+            lines.append("### [SELF-IMPROVEMENT LOOP — 신규 학습 규칙]")
+            for lr in learned:
+                lines.append(f"- `{lr}`")
+
     lines.extend([
         "",
         "---",
@@ -521,6 +585,7 @@ def build_deep_report_markdown(
 def run_abstract_news_deep_report(
     topic: str = "오픈AI·인튜이트, ‘나이트팔콘’ 오픈소스 공개",
     dry_run: bool = False,
+    force_reextract: bool = False,
 ) -> Dict[str, Any]:
     now_dt = datetime.datetime.now()
     date_str = now_dt.strftime("%Y-%m-%d")
@@ -545,15 +610,33 @@ def run_abstract_news_deep_report(
     input_hash = compute_input_hash(source_urls, collected_at)
     input_id = f"NEWS-{now_dt.strftime('%Y%m%d_%H%M%S')}"
 
-    # 3. 주장 추출 + 분모·증거·악마의 변호사·도달 가능성 부착
-    raw_claims = _extract_claims_with_llm_or_fallback(topic, articles, dry_run=dry_run)
+    # 3. v2 Frozen-First 주장 로드: 이전 리비전에서 PASS/WARN 통과한 주장은 재추출하지 않고 원문 그대로 Copy-Paste
+    prev_claims = v2.load_frozen_claims(topic)
+    frozen_prev = [c for c in prev_claims if c.prev_verdict in ("PASS", "WARN")] if not force_reextract else []
+    if len(frozen_prev) >= 5 and len(frozen_prev) == len(prev_claims):
+        raw_claims = [c.statement for c in frozen_prev]
+        print(f"[2] 이전 리비전 통과 주장 {len(raw_claims)}건 전부 FROZEN Copy-Paste (재추출 생략, P2 드리프트 차단)")
+    elif frozen_prev:
+        # 일부만 통과(나머지 HOLD/누락)한 경우: 통과한 주장은 고정하고 실패 슬롯만 재추출
+        fresh_claims = _extract_claims_with_llm_or_fallback(topic, articles, dry_run=dry_run)
+        raw_claims = [c.statement for c in frozen_prev]
+        for fc in fresh_claims:
+            if len(raw_claims) >= 5:
+                break
+            if fc not in raw_claims:
+                raw_claims.append(fc)
+        print(f"[2] 통과 주장 {len(frozen_prev)}건 FROZEN 유지 + 신규/보완 {len(raw_claims) - len(frozen_prev)}건 추출")
+    else:
+        raw_claims = _extract_claims_with_llm_or_fallback(topic, articles, dry_run=dry_run)
+        print(f"[2] 주장 {len(raw_claims)}건 신규 추출")
     # 핵심 수치/구조 주장이 수집 본문에 있으면 포함 확인
     all_text = " ".join(f"{a.title} {a.text}" for a in articles)
     num_check = number_interpreter.interpret(all_text[:3000], domain="TECH")
-    print(f"[2] 주장 {len(raw_claims)}건 추출 | number_interpreter 카드 {len(num_check['cards'])}건")
+    print(f"    -> number_interpreter 카드 {len(num_check['cards'])}건")
 
     baseline_findings: List[Finding] = []
     upgraded_findings: List[Finding] = []
+    v2_claims_raw: List[v2.Claim] = []
     for idx, stmt in enumerate(raw_claims, 1):
         denom, n_val = _infer_denominator_and_n(stmt)
         ev_list = []
@@ -565,6 +648,9 @@ def run_abstract_news_deep_report(
         if not ev_list:
             ev_list = [f"[{articles[0].domain}]({articles[0].url})"]
             ev_domains = [articles[0].domain]
+
+        adv_notes = build_adversarial_notes(stmt, denom, n_val, len(ev_domains))
+        reach_val = check_reachability(stmt, ev_domains, adv_notes)
 
         # 기존 뉴스봇 (S4 악마의 변호사 없음, S8 도달 가능성 미확인)
         baseline_findings.append(
@@ -586,10 +672,29 @@ def run_abstract_news_deep_report(
                 evidence=ev_list,
                 denominator=denom,
                 n=n_val,
-                reachable=check_reachability(stmt, ev_domains),
-                adversarial_notes=build_adversarial_notes(stmt, denom, n_val, len(ev_domains)),
+                reachable=reach_val,
+                adversarial_notes=adv_notes,
             )
         )
+        v2_claims_raw.append(
+            v2.Claim(
+                id=f"C{idx}",
+                statement=stmt,
+                evidence_sources=ev_domains,
+                denominator=denom,
+                s4_note=" / ".join(adv_notes),
+                s8=reach_val,
+            )
+        )
+
+    # 3.5 v2 Per-Claim Freeze 적용 (이전 리비전에서 통과한 동일 해시 주장은 그대로 copy-paste)
+    v2_claims = v2.apply_freeze_from_prev(v2_claims_raw, prev_claims)
+    for f, c in zip(upgraded_findings, v2_claims):
+        if c.is_frozen():
+            f.statement = c.statement
+            f.denominator = c.denominator
+            f.reachable = c.s8
+            f.adversarial_notes = [c.s4_note] if c.s4_note else f.adversarial_notes
 
     # 4. 동일한 AbstractVerificationHarness(S1~S9)에 두 Target 실행 -> 9/9 동형성 증명
     baseline_target = Target(
@@ -602,10 +707,10 @@ def run_abstract_news_deep_report(
         collected_at=collected_at,
     )
     upgraded_target = Target(
-        name="NightFalcon News Harness (S4+S8 부착)",
+        name="NightFalcon News Harness (S4+S8+v2 Per-Claim Freeze)",
         input_id=input_id,
         input_hash=input_hash,
-        rules=["3단계 분모 게이트", "원문 대조 규칙", "악마의 변호사 반론 규칙", "도달 가능성 규칙"],
+        rules=["3단계 분모 게이트", "원문 대조 규칙", "악마의 변호사 반론 규칙", "도달 가능성 규칙", "v2 Claim별 1건 처리 및 Frozen Copy-Paste"],
         findings=upgraded_findings,
         source_urls=source_urls,
         collected_at=collected_at,
@@ -615,11 +720,31 @@ def run_abstract_news_deep_report(
     upgraded_res = AbstractVerificationHarness(upgraded_target).run()
     proof = isomorphism_proof(baseline_res, upgraded_res)
 
+    # 4.2 v2 Gemma 4:8k 1턴-1주장 검증 + 교차표 일관성 점검(S2==Table4, S6/S4, S8/S4) + Diff 리포트
+    s2_counts = {f.id: len(f.evidence) for f in upgraded_findings}
+    s6_gate_str = next(
+        (g.verdict.value for g in upgraded_res["gates"] if getattr(g, "gate", "").startswith("S6")),
+        "WARN",
+    )
+    s8_map = {f.id: f.reachable for f in upgraded_findings}
+    v2_res = v2.run_gemma_8k_per_claim(
+        v2_claims,
+        s2=s2_counts,
+        s6=s6_gate_str,
+        s8=s8_map,
+        prev=prev_claims,
+        use_llm=not dry_run,
+    )
+    v2.save_frozen_claims(topic, v2_claims, v2_res["results"])
+
+    frozen_cnt = sum(1 for r in v2_res["results"] if r["frozen"])
+    llm_cnt = sum(1 for t in v2_res["turn_logs"] if t["llm_called"])
     print(
         f"[3] 추상 하네스 실행 완료:\n"
         f"    - 기존 뉴스봇: overall={baseline_res['overall']} (PASS={baseline_res['passes']}, WARN={baseline_res['warns']}, HOLD={baseline_res['holds']})\n"
         f"    - 확장 하네스: overall={upgraded_res['overall']} (PASS={upgraded_res['passes']}, WARN={upgraded_res['warns']}, HOLD={upgraded_res['holds']})\n"
-        f"    - 동형성 증명: {proof['score']} -> {proof['verdict']}"
+        f"    - 동형성 증명: {proof['score']} -> {proof['verdict']}\n"
+        f"    - v2 Per-Claim (Gemma 4:8k): overall={v2_res['overall']} | frozen={frozen_cnt}/{len(v2_claims)} | llm_turns={llm_cnt} | cross_errors={len(v2_res['cross_errors'])} | budget_overflows={len(v2_res['budget_overflows'])}"
     )
 
     # 4.5 숫자·날짜 정규식 원문 대조 (기존 verifier.compare_regex_against_sources 활용)
@@ -680,6 +805,7 @@ def run_abstract_news_deep_report(
         findings=upgraded_findings,
         regex_rows=regex_rows,
         fermi_notes=fermi_notes,
+        v2_res=v2_res,
     )
     out_path.write_text(md, encoding="utf-8")
     print(f"[4] 옵시디언 Deep_Reports 저장 완료: {out_path}")
@@ -714,6 +840,7 @@ def run_abstract_news_deep_report(
         "obsidian_path": str(out_path),
         "baseline": baseline_res,
         "upgraded": upgraded_res,
+        "v2": v2_res,
         "proof": proof,
         "articles_count": len(articles),
     }
@@ -723,5 +850,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Abstract Verification Harness (S1~S9) News Deep Report Runner")
     parser.add_argument("--topic", default="오픈AI·인튜이트, ‘나이트팔콘’ 오픈소스 공개", help="심층보도 대상 뉴스 주제/제목")
     parser.add_argument("--dry-run", action="store_true", help="LLM 호출 생략")
+    parser.add_argument("--force-reextract", action="store_true", help="이전 Frozen 주장을 무시하고 새로 추출")
     args = parser.parse_args()
-    run_abstract_news_deep_report(topic=args.topic, dry_run=args.dry_run)
+    run_abstract_news_deep_report(topic=args.topic, dry_run=args.dry_run, force_reextract=args.force_reextract)

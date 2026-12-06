@@ -117,12 +117,60 @@ def _normalize_num_token(raw: str) -> str:
     return f"{val_str}{unit}"
 
 
+_RATIO_PHRASE_RE = re.compile(
+    r"(?P<total>\d+(?:\.\d+)?)\s*(?:건|개|명|곳)\s*중\s*(?P<part>\d+(?:\.\d+)?)\s*(?:건|개|명|곳)?"
+    r"|(?P<en_part>\d+(?:\.\d+)?)\s+in\s+(?P<en_total>\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+
+
+def _pct_value(norm: str) -> float:
+    if norm and norm.endswith("%"):
+        try:
+            return float(norm[:-1])
+        except ValueError:
+            return -1.0
+    return -1.0
+
+
+def _pct_approx_equal(a: str, b: str, tol: float = 0.5) -> bool:
+    va, vb = _pct_value(a), _pct_value(b)
+    if va < 0 or vb < 0:
+        return False
+    return abs(va - vb) <= tol
+
+
 def _extract_num_spans(text: str) -> List[Dict[str, Any]]:
     s = text or ""
     date_ranges = [(m.start(), m.end()) for m in _DATE_SPAN_RE.finditer(s)]
+    ratio_ranges: List[Tuple[int, int]] = []
     spans: List[Dict[str, Any]] = []
+
+    # 1. 비율 풀어쓰기('10건 중 3건' -> '30%', '7건 중 1건' -> '14.3%', '3 in 10' -> '30%') 우선 추출
+    for m in _RATIO_PHRASE_RE.finditer(s):
+        if any(ds <= m.start() and m.end() <= de for ds, de in date_ranges):
+            continue
+        if m.group("total") is not None:
+            total, part = float(m.group("total")), float(m.group("part"))
+        else:
+            part, total = float(m.group("en_part")), float(m.group("en_total"))
+        if total <= 0:
+            continue
+        pct = round(part / total * 100.0, 1)
+        norm = f"{pct:g}%"
+        ratio_ranges.append((m.start(), m.end()))
+        spans.append({
+            "kind": "NUMBER",
+            "raw_token": m.group(0).strip(),
+            "normalized": norm,
+            "context": _extract_snippet_around(s, m.start(), m.end()),
+        })
+
+    # 2. 일반 숫자·퍼센트 추출 (날짜/비율 풀어쓰기 내부 중복 제외)
     for m in _NUM_SPAN_RE.finditer(s):
         if any(ds <= m.start() and m.end() <= de for ds, de in date_ranges):
+            continue
+        if any(rs <= m.start() and m.end() <= re_ for rs, re_ in ratio_ranges):
             continue
         raw = m.group(0).strip()
         if not raw or not any(ch.isdigit() for ch in raw):
@@ -146,6 +194,7 @@ def compare_regex_against_sources(
     """
     주장 내 날짜·숫자 정규식을 2차 독립 출처 원문과 대조하여,
     원문 스니펫(claim_context vs source_snippet)을 포함한 비교 결과를 반환한다.
+    ('10건 중 3건' == '30%', '7건 중 1건' == '14%' 등 비율 정규화 지원)
     """
     claim_spans = _extract_date_spans(claim_text) + _extract_num_spans(claim_text)
     if not claim_spans:
@@ -159,12 +208,17 @@ def compare_regex_against_sources(
     comparisons: List[Dict[str, Any]] = []
     for sp in claim_spans:
         matches: List[Dict[str, Any]] = []
+        conflict_candidates: List[Dict[str, Any]] = []
         has_exact = False
-        has_conflict = False
+        sp_nouns = _extract_nouns(sp["context"])
 
         for ev, ev_dates, ev_nums in ev_cache:
             pool = ev_dates if sp["kind"] == "DATE" else ev_nums
-            exact_hits = [ep for ep in pool if ep["normalized"] == sp["normalized"]]
+            exact_hits = [
+                ep for ep in pool
+                if ep["normalized"] == sp["normalized"]
+                or (sp["kind"] == "NUMBER" and _pct_approx_equal(ep["normalized"], sp["normalized"]))
+            ]
             if exact_hits:
                 has_exact = True
                 for ep in exact_hits[:1]:
@@ -177,20 +231,31 @@ def compare_regex_against_sources(
                         "match_status": "MATCH",
                     })
             elif sp["kind"] == "NUMBER" and sp["normalized"].endswith("%"):
-                pct_hits = [ep for ep in pool if ep["normalized"].endswith("%") and ep["normalized"] != sp["normalized"]]
-                if pct_hits:
-                    has_conflict = True
-                    for ep in pct_hits[:1]:
-                        matches.append({
-                            "evidence_id": ev.id,
-                            "domain": ev.domain,
-                            "url": ev.url,
-                            "matched_token": ep["raw_token"],
-                            "source_snippet": ep["context"],
-                            "match_status": "CONFLICT",
-                        })
+                # 같은 문맥(핵심 명사 2개 이상 겹침)에서 다른 %가 제시된 경우만 충돌 후보로 기록
+                pct_hits = [
+                    ep for ep in pool
+                    if ep["normalized"].endswith("%")
+                    and not _pct_approx_equal(ep["normalized"], sp["normalized"])
+                    and len(sp_nouns & _extract_nouns(ep["context"])) >= 2
+                ]
+                for ep in pct_hits[:1]:
+                    conflict_candidates.append({
+                        "evidence_id": ev.id,
+                        "domain": ev.domain,
+                        "url": ev.url,
+                        "matched_token": ep["raw_token"],
+                        "source_snippet": ep["context"],
+                        "match_status": "CONFLICT",
+                    })
 
-        status = "CONFLICT" if has_conflict else ("MATCH" if has_exact else "NOT_FOUND")
+        # 다른 출처에서 정확히 일치(MATCH)가 확인되면, 별도 지표(예: 87% vs 30%)로 인한 오탐 CONFLICT 방지
+        if has_exact:
+            status = "MATCH"
+        elif conflict_candidates:
+            status = "CONFLICT"
+            matches.extend(conflict_candidates)
+        else:
+            status = "NOT_FOUND"
         comparisons.append({
             "kind": sp["kind"],
             "raw_token": sp["raw_token"],
