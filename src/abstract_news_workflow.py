@@ -25,6 +25,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 import abstract_verification_harness_v2 as v2  # noqa: E402
+import abstract_verification_harness_v3 as v3  # noqa: E402
 import collector  # noqa: E402
 import duckdb_saver  # noqa: E402
 import fermi_estimator  # noqa: E402
@@ -370,6 +371,7 @@ def build_deep_report_markdown(
     regex_rows: Sequence[Tuple[str, str, str, str, str, str]],
     fermi_notes: Sequence[Dict[str, str]],
     v2_res: Optional[Dict[str, Any]] = None,
+    v3_res: Optional[Dict[str, Any]] = None,
 ) -> str:
     dom_meth = structure_classifier.choose_dominant_methodology(structures)
     lines = [
@@ -523,6 +525,49 @@ def build_deep_report_markdown(
             lines.append("### [SELF-IMPROVEMENT LOOP — 신규 학습 규칙]")
             for lr in learned:
                 lines.append(f"- `{lr}`")
+
+    if v3_res is not None:
+        lines.extend([
+            "",
+            "---",
+            "",
+            "## 4.6 제어 검증 하네스 v3 — 자동 SPLIT · 숫자 핸들러 {규칙 R1~R5, 예외 E1~E4} · 재수정 루프 · DISPLAY 강제",
+            "",
+            f"- **v3 종합 판정**: `{v3_res['overall']}` (`PASS {v3_res['pass_count']} / WARN {v3_res['warn_count']} / HOLD {v3_res['hold_count']}`)",
+        ])
+        if v3_res.get("split_events"):
+            lines.append("- **자동 SPLIT 내역**: " + " | ".join(f"`{ev}`" for ev in v3_res["split_events"]))
+        lines.extend([
+            "",
+            "| v3 ID | 원 ID | 판정 | 재수정 횟수 | 숫자 토큰 `{값, 단위, 분모, 근사, 출처표현}` | 규칙/예외 게이트 판정 로그 |",
+            "| :---: | :---: | :---: | :---: | :--- | :--- |",
+        ])
+        for e in v3_res.get("entries", []):
+            toks = e.get("tokens") or []
+            if toks:
+                tok_str = "; ".join(
+                    f"`{t.raw}` (값:{v3._fmt_val(t.value)}, 단위:{t.unit}, 분모:{t.denom}, 근사:{t.approx}, 출처:{t.source_expr})"
+                    for t in toks
+                )
+            else:
+                tok_str = "숫자 없음"
+            log_str = " / ".join(l.strip() for l in (e.get("logs") or [])) or "통과"
+            lines.append(
+                f"| `{e['id']}` | `{e['parent_id']}` | `{e['verdict']}` | `{e['attempts']}` "
+                f"| {tok_str.replace('|', '\\|')} | {log_str.replace('|', '\\|')} |"
+            )
+
+        lines.extend([
+            "",
+            "### [DISPLAY 강제 템플릿 출력 (1턴 1주장 · ≤300자 · ≤1500자)]",
+            "",
+            "```text",
+        ])
+        for e in v3_res.get("entries", []):
+            if e.get("rendered"):
+                lines.append(e["rendered"].rstrip())
+                lines.append("")
+        lines.append("```")
 
     lines.extend([
         "",
@@ -737,6 +782,9 @@ def run_abstract_news_deep_report(
     )
     v2.save_frozen_claims(topic, v2_claims, v2_res["results"])
 
+    # 4.3 v3 자동 SPLIT + 숫자 핸들러 {R1~R5, E1~E4} + 재수정 루프 + DISPLAY 강제
+    v3_res = v3.split_and_verify_findings(upgraded_findings, articles)
+
     frozen_cnt = sum(1 for r in v2_res["results"] if r["frozen"])
     llm_cnt = sum(1 for t in v2_res["turn_logs"] if t["llm_called"])
     print(
@@ -744,7 +792,8 @@ def run_abstract_news_deep_report(
         f"    - 기존 뉴스봇: overall={baseline_res['overall']} (PASS={baseline_res['passes']}, WARN={baseline_res['warns']}, HOLD={baseline_res['holds']})\n"
         f"    - 확장 하네스: overall={upgraded_res['overall']} (PASS={upgraded_res['passes']}, WARN={upgraded_res['warns']}, HOLD={upgraded_res['holds']})\n"
         f"    - 동형성 증명: {proof['score']} -> {proof['verdict']}\n"
-        f"    - v2 Per-Claim (Gemma 4:8k): overall={v2_res['overall']} | frozen={frozen_cnt}/{len(v2_claims)} | llm_turns={llm_cnt} | cross_errors={len(v2_res['cross_errors'])} | budget_overflows={len(v2_res['budget_overflows'])}"
+        f"    - v2 Per-Claim (Gemma 4:8k): overall={v2_res['overall']} | frozen={frozen_cnt}/{len(v2_claims)} | llm_turns={llm_cnt} | cross_errors={len(v2_res['cross_errors'])} | budget_overflows={len(v2_res['budget_overflows'])}\n"
+        f"    - v3 Number Handler & Split: overall={v3_res['overall']} | claims={len(v3_res['entries'])} (splits={len(v3_res['split_events'])}) | PASS={v3_res['pass_count']} WARN={v3_res['warn_count']} HOLD={v3_res['hold_count']}"
     )
 
     # 4.5 숫자·날짜 정규식 원문 대조 (기존 verifier.compare_regex_against_sources 활용)
@@ -806,6 +855,7 @@ def run_abstract_news_deep_report(
         regex_rows=regex_rows,
         fermi_notes=fermi_notes,
         v2_res=v2_res,
+        v3_res=v3_res,
     )
     out_path.write_text(md, encoding="utf-8")
     print(f"[4] 옵시디언 Deep_Reports 저장 완료: {out_path}")
@@ -841,6 +891,7 @@ def run_abstract_news_deep_report(
         "baseline": baseline_res,
         "upgraded": upgraded_res,
         "v2": v2_res,
+        "v3": v3_res,
         "proof": proof,
         "articles_count": len(articles),
     }

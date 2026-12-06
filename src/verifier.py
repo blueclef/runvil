@@ -156,13 +156,15 @@ def _extract_num_spans(text: str) -> List[Dict[str, Any]]:
             part, total = float(m.group("en_part")), float(m.group("en_total"))
         if total <= 0:
             continue
-        pct = round(part / total * 100.0, 1)
+        pct = round(part / total * 100.0, 2)
         norm = f"{pct:g}%"
         ratio_ranges.append((m.start(), m.end()))
         spans.append({
             "kind": "NUMBER",
             "raw_token": m.group(0).strip(),
             "normalized": norm,
+            "formula": f"{part:g}/{total:g}={pct:.2f}%",
+            "is_fraction": True,
             "context": _extract_snippet_around(s, m.start(), m.end()),
         })
 
@@ -210,6 +212,7 @@ def compare_regex_against_sources(
         matches: List[Dict[str, Any]] = []
         conflict_candidates: List[Dict[str, Any]] = []
         has_exact = False
+        has_approx_match = False
         sp_nouns = _extract_nouns(sp["context"])
 
         for ev, ev_dates, ev_nums in ev_cache:
@@ -220,15 +223,33 @@ def compare_regex_against_sources(
                 or (sp["kind"] == "NUMBER" and _pct_approx_equal(ep["normalized"], sp["normalized"]))
             ]
             if exact_hits:
-                has_exact = True
                 for ep in exact_hits[:1]:
+                    is_rounded = (
+                        sp["kind"] == "NUMBER"
+                        and ep["normalized"] != sp["normalized"]
+                        and _pct_approx_equal(ep["normalized"], sp["normalized"])
+                    )
+                    is_frac = bool(ep.get("is_fraction"))
+                    formula = ep.get("formula", "")
+                    if is_rounded:
+                        has_approx_match = True
+                        tok_label = f"{ep['raw_token']} ({formula} 반올림)"
+                        m_status = "MATCH-근사"
+                    elif is_frac:
+                        has_approx_match = True
+                        tok_label = f"{ep['raw_token']} ({formula})"
+                        m_status = "MATCH-근사"
+                    else:
+                        has_exact = True
+                        tok_label = ep["raw_token"]
+                        m_status = "MATCH"
                     matches.append({
                         "evidence_id": ev.id,
                         "domain": ev.domain,
                         "url": ev.url,
-                        "matched_token": ep["raw_token"],
+                        "matched_token": tok_label,
                         "source_snippet": ep["context"],
-                        "match_status": "MATCH",
+                        "match_status": m_status,
                     })
             elif sp["kind"] == "NUMBER" and sp["normalized"].endswith("%"):
                 # 같은 문맥(핵심 명사 2개 이상 겹침)에서 다른 %가 제시된 경우만 충돌 후보로 기록
@@ -248,9 +269,13 @@ def compare_regex_against_sources(
                         "match_status": "CONFLICT",
                     })
 
-        # 다른 출처에서 정확히 일치(MATCH)가 확인되면, 별도 지표(예: 87% vs 30%)로 인한 오탐 CONFLICT 방지
-        if has_exact:
+        # R4/R5: 정확한 일치와 분수/반올림 근사 일치를 명시적으로 구분
+        if has_exact and has_approx_match:
+            status = "MATCH-근사"
+        elif has_exact:
             status = "MATCH"
+        elif has_approx_match:
+            status = "MATCH-근사"
         elif conflict_candidates:
             status = "CONFLICT"
             matches.extend(conflict_candidates)
