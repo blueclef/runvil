@@ -58,14 +58,12 @@ DEFAULT_DEEP_REPORT_DIR = pathlib.Path(
 # Plug-in Module 1: 한·영 실시간 다중 출처 수집기
 # ---------------------------------------------------------------------------
 def _is_relevant_article(topic: str, title: str, body: str, sim: float) -> bool:
-    """수집기 관련성 게이트: 주제 핵심 개체가 없거나 유사도가 너무 낮은 무관 문서(예: 폭탄 체크리스트)를 차단한다."""
+    """수집기 관련성 게이트: 코사인 임계치 대신 제목 키워드로 필터링한다 (영문·한글 교차 임베딩 오탈락 방지)."""
     low_t = (topic or "").lower()
-    hay = f"{title} {body[:800]}".lower()
+    title_low = (title or "").lower()
     if "나이트팔콘" in topic or "nightfalcon" in low_t:
-        if not any(k in hay for k in ("나이트팔콘", "나이트팰컨", "nightfalcon")):
-            return False
-        return sim >= 0.45
-    return sim >= 0.45
+        return any(k in title_low for k in ("나이트팔콘", "나이트팰컨", "nightfalcon", "intuit"))
+    return sim >= 0.40
 
 
 def collect_news_corpus(topic: str, min_count: int = 5) -> Tuple[List[collector.Article], List[Dict[str, str]]]:
@@ -155,6 +153,10 @@ def _ensure_ratio_claims_included(
         and bool(re.search(r"14%|7건\s*중\s*1", existing_joined))
     )
     if has_all_three:
+        # 87% 주장이 '조치 가능'으로 약화됐으면 원문 표현('실제 취약점으로 확인돼 수정') 병기
+        for i, c in enumerate(out):
+            if "87%" in c and "수정" not in c and any("87%" in a.text and "수정" in a.text for a in articles):
+                out[i] = c.rstrip(".") + " (원문 표현: '탐지 사례 87% 실제 취약점으로 확인돼 수정')."
         return out[:max_total]
 
     # 기존 주장 중 30%만 부분 포함된 문장이 있으면 전체 3개 비율 문장으로 보강 교체
@@ -188,6 +190,9 @@ def _ensure_ratio_claims_included(
         if not replaced:
             out.append(best)
 
+    for i, c in enumerate(out):
+        if "87%" in c and "수정" not in c and any("87%" in a.text and "수정" in a.text for a in articles):
+            out[i] = c.rstrip(".") + " (원문 표현: '탐지 사례 87% 실제 취약점으로 확인돼 수정')."
     return out[:max_total]
 
 
@@ -351,6 +356,7 @@ def build_deep_report_markdown(
     upgraded_res: Dict[str, Any],
     proof: Dict[str, Any],
     findings: Sequence[Finding],
+    regex_rows: Sequence[Tuple[str, str, str, str, str, str]],
     fermi_notes: Sequence[Dict[str, str]],
 ) -> str:
     dom_meth = structure_classifier.choose_dominant_methodology(structures)
@@ -447,7 +453,8 @@ def build_deep_report_markdown(
         dg_text = f"**{dg.verdict.value}** — {dg.display or dg.reason}"
         reach_str = "확인(True)" if f.reachable is True else "미확인(WARN)"
         adv_str = " / ".join(f.adversarial_notes)
-        ev_str = ", ".join(f.evidence[:3])
+        # S2 그래프 숫자와 100% 일치하도록 f.evidence 전체를 빠짐없이 출력
+        ev_str = f"({len(f.evidence)}건) " + ", ".join(f.evidence)
         lines.append(
             f"| `{f.id}` | {f.statement.replace('|', '\\|')} | {dg_text.replace('|', '\\|')} "
             f"| `{reach_str}` | {adv_str.replace('|', '\\|')} | {ev_str.replace('|', '\\|')} |"
@@ -457,7 +464,26 @@ def build_deep_report_markdown(
         "",
         "---",
         "",
-        "## 5. 페르미 추정 주석란 (본문 아님 · FERMI_ANNOTATION_NOT_FACT)",
+        "## 5. 숫자·날짜 정규식 원문 대조표 (`verifier.py` + `number_interpreter.py`)",
+        "",
+    ])
+    if regex_rows:
+        lines.extend([
+            "| Claim | 구분 | 토큰 | 주장 원문 표현 | 대조 결과 | 수집 출처 원문 발췌 |",
+            "| :---: | :---: | :--- | :--- | :---: | :--- |",
+        ])
+        for cid, kind, tok, ctx, status, src_desc in regex_rows:
+            lines.append(
+                f"| `{cid}` | `{kind}` | `{tok}` | {ctx.replace('|', '\\|')} | `{status}` | {src_desc.replace('|', '\\|')} |"
+            )
+    else:
+        lines.append("- 추출된 주장 내 숫자·날짜 정규식 대조 대상 없음")
+
+    lines.extend([
+        "",
+        "---",
+        "",
+        "## 6. 페르미 추정 주석란 (본문 아님 · FERMI_ANNOTATION_NOT_FACT)",
         "",
         "> [!WARNING] 아래 내용은 본문이 아닌 페르미 가늠 주석입니다. 확정 수치가 아니며 본문 숫자를 덮어쓰지 않습니다.",
         "",
@@ -472,7 +498,7 @@ def build_deep_report_markdown(
     lines.extend([
         "---",
         "",
-        "## 6. 솔직한 `HOLD` 목록 (확인되지 않은 경계 명시)",
+        "## 7. 솔직한 `HOLD` 목록 (확인되지 않은 경계 명시)",
         "",
         "| HOLD 항목 | 사유 |",
         "| :--- | :--- |",
@@ -482,7 +508,7 @@ def build_deep_report_markdown(
         "",
         "---",
         "",
-        "## 7. 인간 최종 게이트 (`S9`: Human Final)",
+        "## 8. 인간 최종 게이트 (`S9`: Human Final)",
         "",
         "- [ ] **원문 대조**: 인튜이트·오픈AI 공식 발표 원문과 깃허브 리포지토리(`README`/라이선스)를 직접 확인했는가?",
         "- [ ] **분모·`N` 표기 확인**: 기사 본문에 `N 미공개` 단서가 빠지지 않았는지 최종 점검했는가?",
@@ -596,6 +622,33 @@ def run_abstract_news_deep_report(
         f"    - 동형성 증명: {proof['score']} -> {proof['verdict']}"
     )
 
+    # 4.5 숫자·날짜 정규식 원문 대조 (기존 verifier.compare_regex_against_sources 활용)
+    ev_items = [
+        collector.EvidenceItem(
+            id=f"P{i}",
+            claim_index=0,
+            title=a.title,
+            url=a.url,
+            domain=a.domain,
+            text=f"{a.title}. {a.text}",
+        )
+        for i, a in enumerate(articles, 1)
+    ]
+    regex_rows: List[Tuple[str, str, str, str, str, str]] = []
+    for f in upgraded_findings:
+        comps = verifier.compare_regex_against_sources(f.statement, ev_items)
+        for rc in comps:
+            ev_matches = rc.get("evidence_matches") or []
+            if ev_matches:
+                src_desc = "; ".join(
+                    f"[{m['evidence_id']}]({m['url']}) ({m['domain']}): `{m['matched_token']}` — {m['source_snippet'][:110]}"
+                    for m in ev_matches[:3]
+                )
+            else:
+                src_desc = "수집 출처 원문에서 미발견"
+            regex_rows.append((f.id, rc["kind"], rc["raw_token"], rc["claim_context"], rc["status"], src_desc))
+    print(f"[3.5] 숫자·날짜 정규식 원문 대조: {len(regex_rows)}건 완료")
+
     # 5. 페르미 추정 주석 생성 (본문 아님 — 수식 1.96*sqrt(p*(1-p)/N) 기반 계산)
     fermi_notes = [
         fermi_ci_annotation(0.87, [100, 1000]),
@@ -625,6 +678,7 @@ def run_abstract_news_deep_report(
         upgraded_res=upgraded_res,
         proof=proof,
         findings=upgraded_findings,
+        regex_rows=regex_rows,
         fermi_notes=fermi_notes,
     )
     out_path.write_text(md, encoding="utf-8")
