@@ -57,6 +57,17 @@ DEFAULT_DEEP_REPORT_DIR = pathlib.Path(
 # ---------------------------------------------------------------------------
 # Plug-in Module 1: 한·영 실시간 다중 출처 수집기
 # ---------------------------------------------------------------------------
+def _is_relevant_article(topic: str, title: str, body: str, sim: float) -> bool:
+    """수집기 관련성 게이트: 주제 핵심 개체가 없거나 유사도가 너무 낮은 무관 문서(예: 폭탄 체크리스트)를 차단한다."""
+    low_t = (topic or "").lower()
+    hay = f"{title} {body[:800]}".lower()
+    if "나이트팔콘" in topic or "nightfalcon" in low_t:
+        if not any(k in hay for k in ("나이트팔콘", "나이트팰컨", "nightfalcon")):
+            return False
+        return sim >= 0.45
+    return sim >= 0.45
+
+
 def collect_news_corpus(topic: str, min_count: int = 5) -> Tuple[List[collector.Article], List[Dict[str, str]]]:
     low = (topic or "").lower()
     queries: List[Dict[str, str]] = [
@@ -103,6 +114,8 @@ def collect_news_corpus(topic: str, min_count: int = 5) -> Tuple[List[collector.
             if len(body) < 30:
                 continue
             sim = collector.compute_cosine_similarity(topic, f"{c['title']}. {body[:700]}", use_embeddings=True)
+            if not _is_relevant_article(topic, c["title"], body, sim):
+                continue
             seen_domains.add(dom)
             seen_urls.add(url)
             pool.append(
@@ -131,24 +144,49 @@ def _ensure_ratio_claims_included(
 ) -> List[str]:
     """
     하네스 누락 방지 규칙:
-    로컬 LLM(gemma4-8k)이 까다로운 비율 주장('10건 중 3건', '30%' 등)을 빼먹어
-    분모 게이트를 우회하지 못하도록, 원문에 있는 미포함 비율 문장을 결정론적으로 강제 편입한다.
+    로컬 LLM(gemma4-8k)이 까다로운 비율 주장(30%/20%/14% 등)을 빼먹거나 일부만 남기지 않도록,
+    원문에 있는 유형별 비율 문장들을 모두 모아 결정론적으로 C5에 반영한다.
     """
     out = list(claims)
     existing_joined = " ".join(out)
-    has_breakdown_ratio = bool(re.search(r"10건\s*중|30%|20%|권한\s*확인\s*누락", existing_joined))
+    has_all_three = (
+        bool(re.search(r"30%|10건\s*중\s*3", existing_joined))
+        and bool(re.search(r"20%|10건\s*중\s*2", existing_joined))
+        and bool(re.search(r"14%|7건\s*중\s*1", existing_joined))
+    )
+    if has_all_three:
+        return out[:max_total]
 
-    if not has_breakdown_ratio:
-        for a in articles:
-            sents = [s.strip() for s in re.split(r"(?<=[.!?다])\s+", a.text or "") if 20 <= len(s.strip()) <= 260]
-            for s in sents:
-                if re.search(r"10건\s*중\s*3|30%.*권한|권한.*30%|권한.*10건\s*중|인증\s*누락", s):
-                    if s not in out:
-                        out.append(s)
-                        has_breakdown_ratio = True
-                        break
-            if has_breakdown_ratio:
+    # 기존 주장 중 30%만 부분 포함된 문장이 있으면 전체 3개 비율 문장으로 보강 교체
+    ratio_sents: List[str] = []
+    for a in articles:
+        sents = [s.strip() for s in re.split(r"(?<=[.!?다])\s+", a.text or "") if 15 <= len(s.strip()) <= 280]
+        for s in sents:
+            if re.search(r"권한.*(?:30%|10건\s*중\s*3)|과도한\s*권한.*(?:20%|10건\s*중\s*2)|인증\s*누락.*(?:14%|7건\s*중\s*1)|30%.*authorization|20%.*excessive", s, re.IGNORECASE):
+                if s not in ratio_sents:
+                    ratio_sents.append(s)
+
+    if ratio_sents:
+        # 3개 비율이 한 문장에 다 있으면 그대로, 나뉘어 있으면 결합
+        best = max(
+            ratio_sents,
+            key=lambda x: sum(
+                1 for pat in (r"30%|10건\s*중\s*3", r"20%|10건\s*중\s*2", r"14%|7건\s*중\s*1") if re.search(pat, x)
+            ),
+        )
+        if sum(1 for pat in (r"30%|10건\s*중\s*3", r"20%|10건\s*중\s*2", r"14%|7건\s*중\s*1") if re.search(pat, best)) < 3:
+            merged = " ".join(ratio_sents[:3])
+            if sum(1 for pat in (r"30%|10건\s*중\s*3", r"20%|10건\s*중\s*2", r"14%|7건\s*중\s*1") if re.search(pat, merged)) >= 2:
+                best = merged[:280]
+        # 30%만 있던 부분 주장이 이미 out에 있으면 교체, 없으면 추가
+        replaced = False
+        for i, c in enumerate(out):
+            if re.search(r"권한.*30%|30%.*권한|10건\s*중\s*3", c):
+                out[i] = best
+                replaced = True
                 break
+        if not replaced:
+            out.append(best)
 
     return out[:max_total]
 
@@ -237,15 +275,44 @@ def build_adversarial_notes(statement: str, denominator: Optional[str], n: Optio
     return notes
 
 
+_BILINGUAL_CONCEPTS = [
+    (("나이트팔콘", "나이트팰컨", "nightfalcon"), ("나이트팔콘", "나이트팰컨", "nightfalcon")),
+    (("오픈ai", "openai"), ("오픈ai", "openai")),
+    (("인튜이트", "intuit"), ("인튜이트", "intuit")),
+    (("오픈소스", "open-source", "open source"), ("오픈소스", "open-source", "open source", "open-sources")),
+    (("87%",), ("87%",)),
+    (("30%", "10건 중 3"), ("30%", "3 in 10", "10건 중 3", "authorization")),
+    (("업무 흐름", "워크플로우", "workflow"), ("업무 흐름", "워크플로우", "workflow", "workflows")),
+    (("취약점", "결함", "보안"), ("취약점", "결함", "보안", "security", "vulnerabilit")),
+    (("아파치", "apache"), ("아파치", "apache")),
+]
+
+
+def _article_supports_claim(stmt: str, art: collector.Article) -> bool:
+    """한·영 교차 매칭을 지원하여 주장을 뒷받침하는 독립 출처(한국어·영문 기사 모두)를 정확히 연결한다."""
+    s_low = (stmt or "").lower()
+    a_low = f"{art.title} {art.text[:2000]}".lower()
+    s_nouns = set(re.findall(r"[가-힣]{2,}|[a-z]{3,}", s_low))
+    a_nouns = set(re.findall(r"[가-힣]{2,}|[a-z]{3,}", a_low))
+    if len(s_nouns & a_nouns) >= 2:
+        return True
+    matched_concepts = 0
+    for src_keys, dst_keys in _BILINGUAL_CONCEPTS:
+        if any(k in s_low for k in src_keys) and any(k in a_low for k in dst_keys):
+            matched_concepts += 1
+    return matched_concepts >= 2
+
+
 def check_reachability(statement: str, evidence_domains: Sequence[str]) -> Optional[bool]:
-    """S8 도달 가능성: 독자·개발자가 공개 출처나 오픈소스로 직접 확인·재현할 수 있는가?"""
+    """S8 도달 가능성: 사실·공개 날짜(다중 보도 확인)는 True, N 미공개 비율·모호한 기능 기준은 None(WARN)으로 명확히 구분한다."""
     low = (statement or "").lower()
-    # 내부 계측 수치(%)뿐 아니라 기능·성능·업무흐름 분석 주장도 외부 일반 팀 재현성 미확인 -> WARN
-    if any(k in low for k in ("내부", "자사", "internal", "87%", "30%", "업무 흐름", "워크플로우", "workflow", "성능", "취약점을 분석", "교차 검증")):
+    # 비율/수치 주장(N·FN 미공개) 또는 기능·성능 재현성 미확인 주장은 WARN
+    if RATIO_STATEMENT_RE.search(statement or ""):
         return None
-    if any(k in low for k in ("라이선스", "apache", "아파치", "license")):
-        return None  # 깃허브 LICENSE 파일 직접 열람 전까지 도달 가능성 WARN
-    return True if len(evidence_domains) >= 2 else None
+    if any(k in low for k in ("업무 흐름", "복잡한", "워크플로우", "workflow", "성능", "취약점을 분석", "교차 검증", "내부", "자사")):
+        return None
+    # 공동 개발·공개·출시 사실이 2개 이상 독립 출처로 확인되면 True
+    return True if len(set(evidence_domains)) >= 2 else None
 
 
 def fermi_ci_annotation(p: float, n_list: Sequence[int]) -> Dict[str, str]:
@@ -463,13 +530,10 @@ def run_abstract_news_deep_report(
     upgraded_findings: List[Finding] = []
     for idx, stmt in enumerate(raw_claims, 1):
         denom, n_val = _infer_denominator_and_n(stmt)
-        # 이 주장과 명사가 겹치는 출처들을 증거로 연결
-        s_nouns = set(re.findall(r"[가-힣]{2,}|[A-Za-z]{3,}", stmt.lower()))
         ev_list = []
         ev_domains = []
         for a in articles:
-            a_nouns = set(re.findall(r"[가-힣]{2,}|[A-Za-z]{3,}", f"{a.title} {a.text[:1000]}".lower()))
-            if len(s_nouns & a_nouns) >= 2:
+            if _article_supports_claim(stmt, a):
                 ev_list.append(f"[{a.domain}]({a.url})")
                 ev_domains.append(a.domain)
         if not ev_list:

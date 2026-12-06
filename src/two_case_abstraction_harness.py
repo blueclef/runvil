@@ -164,7 +164,17 @@ class AbstractVerificationHarness:
         no_evidence = [f.id for f in self.target.findings if not f.evidence]
         if no_evidence:
             return GateResult("S6", Verdict.HOLD, f"Findings without evidence: {no_evidence}", "HOLD - no evidence")
-        return GateResult("S6", Verdict.PASS, f"All {len(self.target.findings)} findings have evidence + repro")
+        single_source = [f.id for f in self.target.findings if len(set(f.evidence)) == 1]
+        if single_source:
+            return GateResult(
+                "S6", Verdict.WARN,
+                f"Single-source dependency on {single_source} (교차 대조 필요 — 독립 출처 2곳 이상 권장)",
+                f"WARN - single-source dependency on {single_source}",
+            )
+        return GateResult(
+            "S6", Verdict.PASS,
+            f"All {len(self.target.findings)} findings backed by 2+ independent sources",
+        )
 
     def s7_fp_fn(self, denominator_gate_results: Dict[str, GateResult]) -> GateResult:
         applicable = {k: v for k, v in denominator_gate_results.items() if v.verdict != Verdict.NA}
