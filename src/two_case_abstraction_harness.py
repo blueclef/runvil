@@ -58,6 +58,12 @@ class Target:
     collected_at: str = ""
 
 
+RATIO_STATEMENT_RE = re.compile(
+    r"%|퍼센트|비율|\d+\s*(?:건|명|개|곳|회)\s*중\s*\d+|\d+\s*in\s*\d+|\d+분의\s*\d+",
+    re.IGNORECASE,
+)
+
+
 def compute_input_hash(urls: List[str], collected_at: str) -> str:
     """S1 해시: 손으로 쓰지 않고 sorted(urls) + collected_at로 결정론적 SHA-256 계산."""
     raw = "|".join(sorted(u.strip() for u in urls if u.strip())) + "|" + (collected_at or "")
@@ -188,13 +194,13 @@ class AbstractVerificationHarness:
         )
 
     def denominator_gate(self, f: Finding) -> GateResult:
-        """규칙: %나 비율 주장이 아니면 N/A (S6 증거 게이트로 넘김). N을 지어내지 않는다."""
-        has_ratio = bool(re.search(r"%|퍼센트|비율", f.statement or ""))
+        """규칙: %/비율/N건 중 M건/N in M 주장이 아니면 N/A (S6 증거 게이트로 넘김). N을 지어내지 않는다."""
+        has_ratio = bool(RATIO_STATEMENT_RE.search(f.statement or ""))
         if not has_ratio:
             return GateResult(
                 f"DENOM:{f.id}", Verdict.NA,
                 "N/A - %/비율 주장이 아님. 분모 게이트 대상 제외 -> S6 증거 게이트로 검증",
-                "N/A (% 주장 아님 -> S6 증거 게이트 대상)",
+                "N/A (%·비율 주장 아님 -> S6 증거 게이트 대상)",
             )
         if f.n is not None:
             return GateResult(f"DENOM:{f.id}", Verdict.PASS, f"N={f.n}, denominator={f.denominator}")
@@ -202,7 +208,7 @@ class AbstractVerificationHarness:
             return GateResult(
                 f"DENOM:{f.id}", Verdict.WARN,
                 f"N undisclosed, denominator={f.denominator}. Original did not disclose N.",
-                f"{f.statement} (N 미공개, {f.denominator} 기준) - 원문이 N을 밝히지 않음",
+                f"{f.statement} (N 미공개, {f.denominator}) - 원문이 N을 밝히지 않음",
             )
         return GateResult(
             f"DENOM:{f.id}", Verdict.HOLD,

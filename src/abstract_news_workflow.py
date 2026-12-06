@@ -34,6 +34,7 @@ import verifier  # noqa: E402
 from two_case_abstraction_harness import (  # noqa: E402
     AbstractVerificationHarness,
     Finding,
+    RATIO_STATEMENT_RE,
     Target,
     compute_input_hash,
     isomorphism_proof,
@@ -154,12 +155,13 @@ def _extract_claims_with_llm_or_fallback(topic: str, articles: Sequence[collecto
 
 
 def _infer_denominator_and_n(statement: str) -> Tuple[Optional[str], Optional[int]]:
-    """규칙: %/비율 주장이 아니면 (None, None) 반환 -> 분모 게이트에서 N/A 처리. N을 절대 지어내지 않는다."""
+    """규칙: %/비율/N건 중 M건 주장이 아니면 (None, None) 반환 -> N/A 처리. N을 절대 지어내지 않는다."""
     s = statement or ""
-    has_ratio = bool(re.search(r"%|퍼센트|비율", s))
-    if not has_ratio:
+    if not RATIO_STATEMENT_RE.search(s):
         return (None, None)
-    if "87%" in s or "닫힌" in s or "closed" in s.lower() or "취약점" in s:
+    if re.search(r"\d+\s*(?:건|명|개|곳)\s*중\s*\d+|\d+\s*in\s*\d+", s, re.IGNORECASE):
+        return ("닫힌 지적(closed findings) 기준 — 'N건 중 M건'은 비율 풀어쓰기로 정확한 전체 N 미공개", None)
+    if "87%" in s or "닫힌" in s or "closed" in s.lower() or "취약점" in s or "결함" in s:
         m_n = re.search(r"총\s*(\d{2,})\s*(?:건|개)", s)
         return ("닫힌 지적(closed findings) 기준", int(m_n.group(1)) if m_n else None)
     m_n = re.search(r"(?:총|전체)\s*(\d{2,})\s*(?:건|개|명|곳)", s)
@@ -171,8 +173,8 @@ def _infer_denominator_and_n(statement: str) -> Tuple[Optional[str], Optional[in
 # ---------------------------------------------------------------------------
 def build_adversarial_notes(statement: str, denominator: Optional[str], n: Optional[int], evidence_count: int) -> List[str]:
     notes: List[str] = []
-    if re.search(r"\d+(?:\.\d+)?\s*%", statement) and n is None:
-        notes.append(f"악마의 변호사(분모): '{denominator}' 기준 비율만 제시되고 전체 표본 크기(N)와 미탐(FN)이 미공개다.")
+    if RATIO_STATEMENT_RE.search(statement or "") and n is None:
+        notes.append(f"악마의 변호사(분모): '{denominator}' 비율만 제시되고 전체 표본 크기(N)와 미탐(FN)이 미공개다.")
     if any(k in statement.lower() for k in ("오픈소스", "open source", "github", "깃허브", "코드", "nightfalcon", "나이트팔콘")):
         notes.append("악마의 변호사(재현): 깃허브 원본 파일·커밋을 직접 열어 검증하기 전까지 파일명·함수명 수준 구현 주장은 HOLD다.")
     if evidence_count < 2:
@@ -220,6 +222,7 @@ def build_deep_report_markdown(
     topic: str,
     date_str: str,
     now_str: str,
+    collected_at: str,
     input_id: str,
     input_hash: str,
     articles: Sequence[collector.Article],
@@ -275,8 +278,8 @@ def build_deep_report_markdown(
         "",
         "## 2. 실시간 수집 1차·2차 출처 현황 및 내용구조 판정",
         "",
-        f"- **입력 고정 (`S1`)**: `{input_id}` | `sha256(sorted(5 URLs) + collected_at)` = `{input_hash}` *(코드 실계산·S1 재검증 완료)*",
-        f"- **그래프 구조 (`S2`)**: 노드 {len(upgraded_res['graph']['nodes'])}개 (`{', '.join(upgraded_res['graph']['nodes'])}`), 엣지 {len(upgraded_res['graph']['edges'])}개",
+        f"- **입력 고정 (`S1`)**: `{input_id}` | `sha256(\"|\".join(sorted(5 URLs)) + \"|\" + \"{collected_at}\")` = `{input_hash}` *(코드 실계산·재현 가능·S1 재검증 완료)*",
+        f"- **그래프 구조 (`S2`)**: 노드 {len(upgraded_res['graph']['nodes'])}개 (`{', '.join(upgraded_res['graph']['nodes'])}`), 엣지 {len(upgraded_res['graph']['edges'])}개 (`{'; '.join(upgraded_res['graph']['edges'])}`)",
         f"- **주 내용구조 / 적용 방법론**: **{dom_meth['structure_label']}** → **{dom_meth['methodology_name']}** (`{dom_meth['methodology_id']}`)",
         "",
         "| # | 출처 도메인 | 코사인 유사도 | 내용구조 | 기사 제목 및 원문 링크 | 핵심 문장 (Thesis) |",
@@ -386,7 +389,7 @@ def run_abstract_news_deep_report(
 
     # 2. 입력 고정 (S1 SHA-256: sorted(urls) + collected_at 실계산)
     source_urls = [a.url for a in articles]
-    collected_at = now_dt.isoformat()
+    collected_at = now_dt.astimezone().isoformat(timespec="seconds")
     input_hash = compute_input_hash(source_urls, collected_at)
     input_id = f"NEWS-{now_dt.strftime('%Y%m%d_%H%M%S')}"
 
@@ -490,6 +493,7 @@ def run_abstract_news_deep_report(
         topic=topic,
         date_str=date_str,
         now_str=now_str,
+        collected_at=collected_at,
         input_id=input_id,
         input_hash=input_hash,
         articles=articles,
