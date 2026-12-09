@@ -19,9 +19,26 @@ _DATE_RE = re.compile(
 )
 _NUM_RE = re.compile(r"\d+(?:\.\d+)?%|\d+\s*건\s*중\s*\d+\s*건|\$\d+(?:\.\d+)?[BMK]?")
 _ENTITY_RE = re.compile(
-    r"\b(?:Anthropic|OpenAI|Google|Intuit|China|United States|U\.S\.|Dario Amodei|NightFalcon)\b"
-    r"|(?:오픈AI|인튜이트|앤트로픽|구글|미국|중국|나이트팔콘|나이트팰컨)"
+    r"\b(?:Anthropic|OpenAI|Google|Intuit|China|United States|U\.S\.|Dario Amodei|NightFalcon"
+    r"|Nvidia|NVIDIA|AMD|Intel|TSMC|Samsung|SK Hynix|Apple|Microsoft|Meta|Amazon|Tesla|Oracle|Palantir|xAI|DeepSeek)\b"
+    r"|(?:오픈AI|인튜이트|앤트로픽|구글|미국|중국|나이트팔콘|나이트팰컨|삼성전자|삼성|SK하이닉스|엔비디아|애플|마이크로소프트|메타|아마존|테슬라|현대차|네이버|카카오|한국은행|연준|백악관|정부|국회|금융위|공정위)"
 )
+_EN_PROPER_RE = re.compile(r"\b([A-Z][a-zA-Z0-9&.-]{2,}(?:\s+[A-Z][a-zA-Z0-9&.-]{2,}){0,2})\b")
+_EN_STOP = {
+    "The", "This", "That", "These", "Those", "Meanwhile", "However", "Critics", "Industry",
+    "Analysts", "Proponents", "Regulators", "Governments", "Monday", "Tuesday", "Wednesday",
+    "Thursday", "Friday", "Saturday", "Sunday", "January", "February", "March", "April",
+    "May", "June", "July", "August", "September", "October", "November", "December",
+}
+
+
+def _extract_entities(text: str) -> List[str]:
+    found = set(_ENTITY_RE.findall(text or ""))
+    for m in _EN_PROPER_RE.finditer(text or ""):
+        cand = m.group(1).strip()
+        if cand not in _EN_STOP and not any(cand.startswith(sw + " ") for sw in _EN_STOP):
+            found.add(cand)
+    return sorted(found)
 
 
 def classify_claim_type(text: str) -> ClaimType:
@@ -81,7 +98,7 @@ def extract_claims(article: Article) -> List[Claim]:
     claims: List[Claim] = []
     for idx, (seg, start, end) in enumerate(clauses, 1):
         ctype = classify_claim_type(seg)
-        entities = sorted(set(_ENTITY_RE.findall(seg)))
+        entities = _extract_entities(seg)
         dates = _DATE_RE.findall(seg)
         nums = _NUM_RE.findall(seg)
         temporal: Optional[Dict[str, object]] = {"dates": dates} if dates else None

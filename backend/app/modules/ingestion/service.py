@@ -12,9 +12,11 @@ Guarantees:
 from __future__ import annotations
 
 import datetime
+import html as html_lib
 import ipaddress
 import json
 import pathlib
+import re
 import socket
 import urllib.error
 import urllib.parse
@@ -132,18 +134,55 @@ def ingest_fixture(path: pathlib.Path) -> Article:
     )
 
 
+def _extract_html_title_and_text(raw_html: str, url: str) -> Tuple[Optional[str], str]:
+    """Extracts clean article title and body from raw HTML using trafilatura with regex fallback."""
+    title: Optional[str] = None
+    m_title = re.search(r"<title[^>]*>(.*?)</title>", raw_html, re.IGNORECASE | re.DOTALL)
+    if m_title:
+        title = html_lib.unescape(re.sub(r"\s+", " ", m_title.group(1)).strip())
+
+    clean_text = ""
+    try:
+        import trafilatura
+        extracted = trafilatura.extract(raw_html, url=url, include_comments=False, include_tables=False)
+        if extracted and len(extracted.strip()) >= 40:
+            clean_text = extracted.strip()
+    except Exception:
+        clean_text = ""
+
+    if not clean_text:
+        no_script = re.sub(r"<(script|style|noscript)[^>]*>.*?</\1>", " ", raw_html, flags=re.IGNORECASE | re.DOTALL)
+        stripped = html_lib.unescape(re.sub(r"<[^>]+>", " ", no_script))
+        clean_text = re.sub(r"\s+", " ", stripped).strip()
+    return title, clean_text
+
+
 def _default_http_fetcher(url: str, timeout: float = DEFAULT_TIMEOUT_SEC) -> Tuple[str, str, Dict[str, Any]]:
-    req = urllib.request.Request(url, headers={"User-Agent": "PurposeAdaptiveHarness/1.0"})
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+            "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
+        },
+    )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         final_url = resp.geturl()
         raw_bytes = resp.read(MAX_CONTENT_BYTES + 1)
         if len(raw_bytes) > MAX_CONTENT_BYTES:
             raise ValueError(f"Content exceeds {MAX_CONTENT_BYTES} byte limit")
         charset = resp.headers.get_content_charset() or "utf-8"
-        text = raw_bytes.decode(charset, errors="replace")
+        raw_html = raw_bytes.decode(charset, errors="replace")
+        content_type = resp.headers.get("Content-Type", "")
+        parsed_title: Optional[str] = None
+        if "html" in content_type.lower() or "<html" in raw_html[:500].lower() or "<body" in raw_html[:2000].lower():
+            parsed_title, text = _extract_html_title_and_text(raw_html, final_url)
+        else:
+            text = raw_html.strip()
         meta = {
             "status_code": getattr(resp, "status", 200),
-            "content_type": resp.headers.get("Content-Type", ""),
+            "content_type": content_type,
+            "title": parsed_title,
+            "domain": urllib.parse.urlparse(final_url).hostname or "",
         }
         return text, final_url, meta
 

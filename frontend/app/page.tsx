@@ -9,6 +9,7 @@ import {
   createAnalysis,
   createArticle,
   fetchAnalysisBundle,
+  fetchArticleFromUrl,
   runAnalysis,
   submitFeedback,
 } from "@/lib/api";
@@ -63,18 +64,61 @@ export default function HomePage() {
   const [fbComment, setFbComment] = useState("");
   const [fbSaved, setFbSaved] = useState("");
 
+  function resetResults() {
+    setAnalysis(null);
+    setPriorCount(0);
+    setClaims([]);
+    setInterpretations([]);
+    setHypotheses([]);
+    setActors([]);
+    setGames([]);
+    setCrossDeps([]);
+    setScenarios([]);
+    setReportMd("");
+    setReportJson({});
+  }
+
+  async function handleFetchUrl() {
+    if (!url.trim()) {
+      setErrorMsg("Enter a news article URL first.");
+      return;
+    }
+    setErrorMsg("");
+    resetResults();
+    setLoading(true);
+    try {
+      setStatusMsg("Fetching live article from URL (SSRF-guarded + trafilatura)...");
+      const res = await fetchArticleFromUrl(url.trim());
+      setArticle(res.article);
+      setTitle(res.article.title || "");
+      setRawContent(res.article.raw_content);
+      setStatusMsg(`Scraped live article (${res.article.raw_content.length} chars) — click 'Run Purpose-Adaptive Analysis'!`);
+    } catch (e) {
+      setErrorMsg(e instanceof Error ? e.message : String(e));
+      setStatusMsg("URL fetch failed");
+    } finally {
+      setLoading(false);
+    }
+  }
+
   async function handleRunPipeline() {
     setErrorMsg("");
     setLoading(true);
     try {
-      setStatusMsg("1/3 Ingesting immutable article...");
+      setStatusMsg(
+        rawContent.trim()
+          ? "1/3 Ingesting immutable article..."
+          : "1/3 Scraping live article from URL..."
+      );
       const artRes = await createArticle({
-        raw_content: rawContent,
-        title,
-        requested_url: url || undefined,
-        acquisition_mode: "MANUAL_TEXT",
+        raw_content: rawContent.trim() || undefined,
+        title: title.trim() || undefined,
+        requested_url: url.trim() || undefined,
+        acquisition_mode: rawContent.trim() ? "MANUAL_TEXT" : "LIVE_HTTP",
       });
       setArticle(artRes.article);
+      if (artRes.article.title) setTitle(artRes.article.title);
+      setRawContent(artRes.article.raw_content);
 
       setStatusMsg(`2/3 Creating ${purpose} analysis and running orchestrator...`);
       const an = await createAnalysis(artRes.article.id, purpose);
@@ -201,12 +245,36 @@ export default function HomePage() {
               placeholder="Article Title"
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
             />
-            <input
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="Source URL (SSRF-validated)"
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
-            />
+            <div className="flex gap-2">
+              <input
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                placeholder="Paste any live news URL (https://...) — SSRF-validated"
+                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+              />
+              <button
+                type="button"
+                disabled={loading}
+                onClick={handleFetchUrl}
+                className="rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+              >
+                Fetch from URL
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTitle("");
+                  setUrl("");
+                  setRawContent("");
+                  setArticle(null);
+                  resetResults();
+                  setStatusMsg("Cleared — paste a new URL or article text.");
+                }}
+                className="rounded-lg border border-slate-700 px-3 py-2 text-xs text-slate-300 hover:bg-slate-800"
+              >
+                Clear
+              </button>
+            </div>
             <textarea
               rows={8}
               value={rawContent}

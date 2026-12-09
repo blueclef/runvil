@@ -26,17 +26,22 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from backend.app.contracts import PurposeType
-from backend.app.modules.ingestion import detect_duplicate, ingest_text, validate_safe_url
+from backend.app.modules.ingestion import detect_duplicate, ingest_text, ingest_url, validate_safe_url
 from backend.app.orchestration import AnalysisOrchestrator
 from backend.app.repositories import InMemoryRepository
 from backend.app.services import generate_report
 
 
 class ArticleCreateRequest(BaseModel):
-    raw_content: str = Field(..., min_length=1)
+    raw_content: Optional[str] = None
     title: Optional[str] = None
     requested_url: Optional[str] = None
     acquisition_mode: str = "MANUAL_TEXT"
+
+
+class ArticleFetchRequest(BaseModel):
+    url: str = Field(..., min_length=1)
+    title: Optional[str] = None
 
 
 class AnalysisCreateRequest(BaseModel):
@@ -58,19 +63,49 @@ class FeedbackRequest(BaseModel):
 def create_v1_router(repo: InMemoryRepository, orchestrator: AnalysisOrchestrator) -> APIRouter:
     router = APIRouter(prefix="/api/v1", tags=["v1"])
 
+    @router.post("/articles/fetch")
+    def fetch_article_url(req: ArticleFetchRequest) -> Dict[str, Any]:
+        try:
+            art, status = ingest_url(req.url, title=req.title)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if art is None:
+            raise HTTPException(status_code=502, detail=status.get("error") or status.get("retrieval_status"))
+        dup_id = detect_duplicate(art, repo.hash_to_article_id)
+        if dup_id:
+            existing = repo.get_article(dup_id)
+            return {
+                "duplicate": True,
+                "retrieval": status,
+                "article": existing.model_dump(mode="json") if existing else art.model_dump(mode="json"),
+            }
+        repo.save_article(art)
+        return {"duplicate": False, "retrieval": status, "article": art.model_dump(mode="json")}
+
     @router.post("/articles")
     def create_article(req: ArticleCreateRequest) -> Dict[str, Any]:
-        if req.requested_url:
+        raw = (req.raw_content or "").strip()
+        if not raw:
+            if not req.requested_url:
+                raise HTTPException(status_code=422, detail="Either raw_content or requested_url must be provided")
             try:
-                validate_safe_url(req.requested_url)
+                art, status = ingest_url(req.requested_url, title=req.title)
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-        art = ingest_text(
-            raw_content=req.raw_content,
-            title=req.title,
-            requested_url=req.requested_url,
-            acquisition_mode=req.acquisition_mode,
-        )
+            if art is None:
+                raise HTTPException(status_code=502, detail=status.get("error") or status.get("retrieval_status"))
+        else:
+            if req.requested_url:
+                try:
+                    validate_safe_url(req.requested_url)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+            art = ingest_text(
+                raw_content=raw,
+                title=req.title,
+                requested_url=req.requested_url,
+                acquisition_mode=req.acquisition_mode,
+            )
         dup_id = detect_duplicate(art, repo.hash_to_article_id)
         if dup_id:
             existing = repo.get_article(dup_id)

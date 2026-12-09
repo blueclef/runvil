@@ -14,18 +14,29 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 from backend.app.contracts import (
+    Actor,
+    ActorType,
     Analysis,
     AnalysisRun,
+    EpistemicLabel,
     ExecutionState,
     GameAnalysis,
+    GameModel,
+    GameType,
+    Intervention,
+    PayoffEntry,
+    PayoffMatrix,
+    PayoffProvenance,
     ProcessingEvent,
     PurposeType,
+    Strategy,
 )
 from backend.app.core.providers import DummySearchProvider, LLMProvider, SearchProvider
 from backend.app.modules.claims import extract_claims
 from backend.app.modules.evaluation import evaluate_purpose_fit
 from backend.app.modules.evidence import assess_evidence_quality, route_claim_evidence
 from backend.app.modules.game_theory import (
+    analyze_game,
     analyze_multi_level_game,
     global_ai_restraint_multilevel_benchmark,
 )
@@ -142,10 +153,85 @@ class AnalysisOrchestrator:
             PurposeType.INDUSTRY_ANALYSIS,
         ):
             self._emit(run, "m08_game_theory", ExecutionState.ANALYZING, "Running deterministic game-theoretic solver")
-            levels, deps = global_ai_restraint_multilevel_benchmark()
-            multi = analyze_multi_level_game(levels, deps)
-            game_analyses = multi["levels"]
-            cross_level_deps = multi["cross_level_dependencies"]
+            low_body = f"{article.title or ''} {article.raw_content}".lower()
+            is_ai_restraint_case = any(
+                k in low_body for k in ("amodei", "global pause", "restraint", "export control", "competing_incentives")
+            )
+            if is_ai_restraint_case:
+                levels, deps = global_ai_restraint_multilevel_benchmark()
+                multi = analyze_multi_level_game(levels, deps)
+                game_analyses = multi["levels"]
+                cross_level_deps = multi["cross_level_dependencies"]
+            else:
+                # Dynamically derive 2 primary actors from scraped article entities/claims
+                detected_entities = sorted({e for c in claims for e in c.entities})
+                a1_name = detected_entities[0] if len(detected_entities) >= 1 else "Primary Actor (Article Subject)"
+                a2_name = detected_entities[1] if len(detected_entities) >= 2 else "Counterparty / Market & Regulators"
+                a1_id = "ACTOR_1"
+                a2_id = "ACTOR_2"
+                dyn_actors = [
+                    Actor(
+                        id=a1_id,
+                        name=a1_name,
+                        actor_type=ActorType.COMPANY,
+                        publicly_observable_objectives=[claims[0].raw_claim[:120]] if claims else ["Observed announcement"],
+                        inferred_objectives=["Maximize adoption/strategic advantage while managing risk"],
+                    ),
+                    Actor(
+                        id=a2_id,
+                        name=a2_name,
+                        actor_type=ActorType.OTHER,
+                        publicly_observable_objectives=[claims[1].raw_claim[:120]] if len(claims) > 1 else ["Evaluate or respond to announcement"],
+                        inferred_objectives=["Protect competitive parity and operational safety"],
+                    ),
+                ]
+                dyn_entries = [
+                    PayoffEntry(actor_id=a1_id, strategy_profile=("Cooperate_Standard", "Cooperate_Standard"), value=3, provenance=PayoffProvenance.MODEL_ASSUMED, epistemic_label=EpistemicLabel.ASSUMED),
+                    PayoffEntry(actor_id=a2_id, strategy_profile=("Cooperate_Standard", "Cooperate_Standard"), value=3, provenance=PayoffProvenance.MODEL_ASSUMED, epistemic_label=EpistemicLabel.ASSUMED),
+                    PayoffEntry(actor_id=a1_id, strategy_profile=("Cooperate_Standard", "Compete_Unilaterally"), value=0, provenance=PayoffProvenance.MODEL_ASSUMED, epistemic_label=EpistemicLabel.ASSUMED),
+                    PayoffEntry(actor_id=a2_id, strategy_profile=("Cooperate_Standard", "Compete_Unilaterally"), value=5, provenance=PayoffProvenance.MODEL_ASSUMED, epistemic_label=EpistemicLabel.ASSUMED),
+                    PayoffEntry(actor_id=a1_id, strategy_profile=("Compete_Unilaterally", "Cooperate_Standard"), value=5, provenance=PayoffProvenance.MODEL_ASSUMED, epistemic_label=EpistemicLabel.ASSUMED),
+                    PayoffEntry(actor_id=a2_id, strategy_profile=("Compete_Unilaterally", "Cooperate_Standard"), value=0, provenance=PayoffProvenance.MODEL_ASSUMED, epistemic_label=EpistemicLabel.ASSUMED),
+                    PayoffEntry(actor_id=a1_id, strategy_profile=("Compete_Unilaterally", "Compete_Unilaterally"), value=1, provenance=PayoffProvenance.MODEL_ASSUMED, epistemic_label=EpistemicLabel.ASSUMED),
+                    PayoffEntry(actor_id=a2_id, strategy_profile=("Compete_Unilaterally", "Compete_Unilaterally"), value=1, provenance=PayoffProvenance.MODEL_ASSUMED, epistemic_label=EpistemicLabel.ASSUMED),
+                ]
+                dyn_model = GameModel(
+                    game_id=f"DYN-{article.id}",
+                    title=f"Article-Derived Strategic Model: {a1_name} vs {a2_name}",
+                    level="LEVEL_1_ARTICLE_DERIVED",
+                    actors=dyn_actors,
+                    strategies=[
+                        Strategy(id="DS1", actor_id=a1_id, name="Cooperate_Standard"),
+                        Strategy(id="DS2", actor_id=a1_id, name="Compete_Unilaterally"),
+                        Strategy(id="DS3", actor_id=a2_id, name="Cooperate_Standard"),
+                        Strategy(id="DS4", actor_id=a2_id, name="Compete_Unilaterally"),
+                    ],
+                    payoff_matrix=PayoffMatrix(
+                        actor_ids=[a1_id, a2_id],
+                        strategies_by_actor={
+                            a1_id: ["Cooperate_Standard", "Compete_Unilaterally"],
+                            a2_id: ["Cooperate_Standard", "Compete_Unilaterally"],
+                        },
+                        entries=dyn_entries,
+                    ),
+                    assumptions=[
+                        f"Actors extracted from live article '{article.title or article.id}': {a1_name}, {a2_name}.",
+                        "Payoffs are MODEL_ASSUMED placeholders awaiting analyst calibration.",
+                    ],
+                )
+                dyn_iv = Intervention(
+                    id="IV-DYN-VERIFY",
+                    name="Transparent Benchmark / Shared Verification Standard",
+                    mechanism="Reduces unilateral defection advantage by 3 and rewards mutual standard compliance by +1.",
+                    payoff_deltas={
+                        "Cooperate_Standard|Cooperate_Standard": {a1_id: 1.0, a2_id: 1.0},
+                        "Cooperate_Standard|Compete_Unilaterally": {a2_id: -3.0},
+                        "Compete_Unilaterally|Cooperate_Standard": {a1_id: -3.0},
+                    },
+                )
+                game_analyses = [analyze_game(dyn_model, interventions=[dyn_iv])]
+                cross_level_deps = [f"Derived dynamically from live article {article.id} ({len(claims)} claims)."]
+
             seen_actor_ids = set()
             for ga in game_analyses:
                 for act in ga.actors:

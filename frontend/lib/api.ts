@@ -32,12 +32,19 @@ export const AI_RESTRAINT_SAMPLE = {
 };
 
 export async function createArticle(payload: {
-  raw_content: string;
+  raw_content?: string;
   title?: string;
   requested_url?: string;
   acquisition_mode?: string;
 }): Promise<{ duplicate: boolean; article: Article }> {
   return reqJson("/api/v1/articles", { method: "POST", body: JSON.stringify(payload) });
+}
+
+export async function fetchArticleFromUrl(
+  url: string,
+  title?: string
+): Promise<{ duplicate: boolean; retrieval: Record<string, unknown>; article: Article }> {
+  return reqJson("/api/v1/articles/fetch", { method: "POST", body: JSON.stringify({ url, title }) });
 }
 
 export async function createAnalysis(article_id: string, purpose: PurposeType): Promise<AnalysisRecord> {
