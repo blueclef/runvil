@@ -1,0 +1,9 @@
+{
+  "id": "FIX-NUM-INCONSIST-001",
+  "title": "Security Audit Report Cites Conflicting Patch Rates Across Enterprise Deployments",
+  "requested_url": "https://example.org/fixtures/numerical-inconsistency",
+  "final_url": "https://example.org/fixtures/numerical-inconsistency",
+  "published_at": "2026-11-02T11:30:00+00:00",
+  "raw_content": "A vendor press release claimed 115% improvement in vulnerability resolution speed while an accompanying summary stated 10건 중 3건 of closed findings involved missing authorization checks. Independent reviewers pointed out that the headline percentage lacked a disclosed denominator N and mixed closed-ticket precision with total codebase recall.",
+  "source_metadata": {"domain": "example.org", "fixture_type": "numerical_inconsistency"}
+}

@@ -1,0 +1,9 @@
+{
+  "id": "FIX-CS-AGENT-001",
+  "title": "Retail Bank Deploys Autonomous Customer-Service AI Agent Across 12 Million Accounts",
+  "requested_url": "https://example.org/fixtures/ai-customer-service-agent",
+  "final_url": "https://example.org/fixtures/ai-customer-service-agent",
+  "published_at": "2026-10-20T10:00:00+00:00",
+  "raw_content": "A national retail bank reported on October 20, 2026 that its autonomous customer-service AI agent resolved 68% of incoming billing inquiries without human escalation. Customer advocacy groups warned that complex dispute cases might experience higher error rates if escalation thresholds are set too strictly. Regulators requested independent audit logs before approving automated account-closure actions.",
+  "source_metadata": {"domain": "example.org", "fixture_type": "customer_service_agent"}
+}

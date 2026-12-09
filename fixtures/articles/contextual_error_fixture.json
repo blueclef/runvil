@@ -1,0 +1,9 @@
+{
+  "id": "FIX-CTX-ERR-001",
+  "title": "나이트팰컨 오픈소스 보안 검토 도구 도입 논의",
+  "requested_url": "https://example.org/fixtures/contextual-error",
+  "final_url": "https://example.org/fixtures/contextual-error",
+  "published_at": "2026-12-03T09:00:00+00:00",
+  "raw_content": "인튜이트와 오픈AI가 공개한 나이트팰컨은 10건 중 3건 꼴로 권한 공백을 탐지했다. 다만 일부 보고서에서는 not always reliable이라는 표현을 둘러싸고 문맥적 해석 논란이 제기되었다.",
+  "source_metadata": {"domain": "example.org", "fixture_type": "contextual_error"}
+}

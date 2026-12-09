@@ -1,0 +1,9 @@
+{
+  "id": "FIX-INTEROP-001",
+  "title": "Major Cloud and AI Vendors Launch Open Agent Interoperability Protocol",
+  "requested_url": "https://example.org/fixtures/ai-interoperability",
+  "final_url": "https://example.org/fixtures/ai-interoperability",
+  "published_at": "2026-10-12T08:00:00+00:00",
+  "raw_content": "On October 12, 2026, three major cloud providers announced an open agent interoperability protocol to standardize tool calls across enterprise workflows. Participating vendors stated the protocol could cut integration overhead by 40% for multi-cloud customers. Analysts noted that while shared standards benefit smaller application builders, dominant platform providers may still retain lock-in through proprietary runtime extensions.",
+  "source_metadata": {"domain": "example.org", "fixture_type": "interoperability"}
+}

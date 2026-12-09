@@ -1,0 +1,9 @@
+{
+  "id": "FIX-CAUSAL-AMB-001",
+  "title": "Developer Productivity Jumped After AI Coding Assistant Rollout, Survey Shows",
+  "requested_url": "https://example.org/fixtures/ambiguous-causal",
+  "final_url": "https://example.org/fixtures/ambiguous-causal",
+  "published_at": "2026-11-05T14:00:00+00:00",
+  "raw_content": "Pull-request throughput rose 22% in the quarter immediately following an enterprise AI coding rollout, leading executives to suggest the tool caused the gain. However, the engineering division simultaneously simplified its code-review policy and reduced legacy maintenance backlog, leaving the causal contribution of the AI tool unresolved.",
+  "source_metadata": {"domain": "example.org", "fixture_type": "ambiguous_causal"}
+}

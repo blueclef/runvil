@@ -1,0 +1,9 @@
+{
+  "id": "FIX-INCENTIVES-001",
+  "title": "Chipmakers and Cloud Hyperscalers Clash Over Export Control Thresholds",
+  "requested_url": "https://example.org/fixtures/competing-incentives",
+  "final_url": "https://example.org/fixtures/competing-incentives",
+  "published_at": "2026-11-25T16:00:00+00:00",
+  "raw_content": "Semiconductor suppliers lobbied regulators to narrow export control thresholds to protect overseas revenue, while domestic cloud hyperscalers privately favored stricter hardware restrictions that could slow foreign rivals. National security officials stated they would accept targeted licensing only if verifiable telemetry is embedded in exported accelerators.",
+  "source_metadata": {"domain": "example.org", "fixture_type": "competing_incentives"}
+}
