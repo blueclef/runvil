@@ -41,6 +41,7 @@ export default function HomePage() {
   const [title, setTitle] = useState(AI_RESTRAINT_SAMPLE.title);
   const [url, setUrl] = useState(AI_RESTRAINT_SAMPLE.requested_url);
   const [rawContent, setRawContent] = useState(AI_RESTRAINT_SAMPLE.raw_content);
+  const [loadedUrl, setLoadedUrl] = useState(AI_RESTRAINT_SAMPLE.requested_url);
   const [purpose, setPurpose] = useState<PurposeType>("STRATEGIC_ANALYSIS");
 
   const [article, setArticle] = useState<Article | null>(null);
@@ -92,6 +93,7 @@ export default function HomePage() {
       setArticle(res.article);
       setTitle(res.article.title || "");
       setRawContent(res.article.raw_content);
+      setLoadedUrl(url.trim());
       setStatusMsg(`Scraped live article (${res.article.raw_content.length} chars) — click 'Run Purpose-Adaptive Analysis'!`);
     } catch (e) {
       setErrorMsg(e instanceof Error ? e.message : String(e));
@@ -103,25 +105,35 @@ export default function HomePage() {
 
   async function handleRunPipeline() {
     setErrorMsg("");
+    resetResults();
     setLoading(true);
     try {
-      setStatusMsg(
-        rawContent.trim()
-          ? "1/3 Ingesting immutable article..."
-          : "1/3 Scraping live article from URL..."
-      );
-      const artRes = await createArticle({
-        raw_content: rawContent.trim() || undefined,
-        title: title.trim() || undefined,
-        requested_url: url.trim() || undefined,
-        acquisition_mode: rawContent.trim() ? "MANUAL_TEXT" : "LIVE_HTTP",
-      });
-      setArticle(artRes.article);
-      if (artRes.article.title) setTitle(artRes.article.title);
-      setRawContent(artRes.article.raw_content);
+      const trimmedUrl = url.trim();
+      const shouldScrapeLive = Boolean(trimmedUrl) && (!rawContent.trim() || trimmedUrl !== loadedUrl);
+      let activeArticle: Article;
+
+      if (shouldScrapeLive) {
+        setStatusMsg("1/3 Scraping new live article from URL...");
+        const fetched = await fetchArticleFromUrl(trimmedUrl);
+        activeArticle = fetched.article;
+        setLoadedUrl(trimmedUrl);
+      } else {
+        setStatusMsg("1/3 Ingesting immutable article...");
+        const artRes = await createArticle({
+          raw_content: rawContent.trim() || undefined,
+          title: title.trim() || undefined,
+          requested_url: trimmedUrl || undefined,
+          acquisition_mode: "MANUAL_TEXT",
+        });
+        activeArticle = artRes.article;
+      }
+
+      setArticle(activeArticle);
+      if (activeArticle.title) setTitle(activeArticle.title);
+      setRawContent(activeArticle.raw_content);
 
       setStatusMsg(`2/3 Creating ${purpose} analysis and running orchestrator...`);
-      const an = await createAnalysis(artRes.article.id, purpose);
+      const an = await createAnalysis(activeArticle.id, purpose);
       const run = await runAnalysis(an.id);
       setAnalysis({ ...an, state: run.state });
 
@@ -307,6 +319,7 @@ export default function HomePage() {
                 setTitle(AI_RESTRAINT_SAMPLE.title);
                 setUrl(AI_RESTRAINT_SAMPLE.requested_url);
                 setRawContent(AI_RESTRAINT_SAMPLE.raw_content);
+                setLoadedUrl(AI_RESTRAINT_SAMPLE.requested_url);
                 setPurpose("STRATEGIC_ANALYSIS");
               }}
               className="w-full rounded-lg border border-slate-700 px-4 py-2 text-xs text-slate-300 hover:bg-slate-800"

@@ -21,21 +21,23 @@ def generate_competing_hypotheses(
     claims: List[Claim],
     evidences: List[Evidence],
 ) -> List[Hypothesis]:
-    """Always produces at least 2 competing hypotheses when evidence cannot prove a single cause."""
+    """Always produces at least 2 competing hypotheses grounded in the article's lead claim."""
     sup_ids = [e.id for e in evidences if e.is_independent]
     lead_claim = claims[0].raw_claim[:120] if claims else "Observed event"
+    entities = sorted({e for c in claims for e in c.entities})
+    actors_str = ", ".join(entities[:3]) if entities else "the involved actors"
     return [
         Hypothesis(
             id="H1",
-            statement=f"Safety/collective-action framing: actors seek verifiable coordination around '{lead_claim}'.",
-            mechanism="Mutual verification lowers unilateral defection risk, making conditional restraint feasible.",
+            statement=f"Cooperative/stated-goal framing: {actors_str} act primarily to achieve the publicly stated goal in '{lead_claim}'.",
+            mechanism="Shared standards, verification, or technological adoption reduce mutual risk and expand ecosystem value.",
             supporting_evidence_ids=sup_ids[:2],
             contradictory_evidence_ids=[],
-            assumptions=["Verification mechanisms can become technically credible across jurisdictions."],
+            assumptions=["Stated objectives align with underlying operational incentives."],
             confidence=0.45,
             discriminating_observations=[
-                "Concrete technical proposals for third-party compute monitoring",
-                "Bilateral or multilateral treaty negotiations involving rival states",
+                f"Verifiable operational milestones or open releases by {actors_str}",
+                "Independent third-party benchmarks confirming reported claims",
             ],
             remaining_uncertainty="Public statements do not establish private strategic intent.",
             status=HypothesisStatus.UNRESOLVED,
@@ -43,17 +45,17 @@ def generate_competing_hypotheses(
         ),
         Hypothesis(
             id="H2",
-            statement="Competitive/regulatory-positioning framing: conditional restraint advocacy shapes compliance barriers without halting internal scaling.",
-            mechanism="Conditioning restraint on an unlikely rival concession preserves public safety credibility while avoiding unilateral slowdown.",
+            statement=f"Competitive/strategic-positioning framing: {actors_str} use the initiative around '{lead_claim}' to shape market or regulatory advantage.",
+            mechanism="Public positioning or selective openness strengthens competitive moat while shifting compliance/adoption costs onto rivals.",
             supporting_evidence_ids=sup_ids[:1],
             contradictory_evidence_ids=[],
-            assumptions=["Rival actors face high geopolitical barriers to accepting external verification."],
+            assumptions=["Actors face competitive pressure that rewards strategic signaling and ecosystem lock-in."],
             confidence=0.45,
             discriminating_observations=[
-                "Continued frontier training acceleration absent binding bilateral verification",
-                "Lobbying positions on compliance thresholds affecting smaller open-source entrants",
+                f"Divergence between public framing and commercial/regulatory lobbying by {actors_str}",
+                "Observed impact on smaller competitors or switching costs",
             ],
-            remaining_uncertainty="Cannot distinguish strategic signaling from genuine risk-aversion without internal records.",
+            remaining_uncertainty="Cannot distinguish strategic signaling from stated goals without internal records.",
             status=HypothesisStatus.UNRESOLVED,
             epistemic_label=EpistemicLabel.HYPOTHESIS,
         ),

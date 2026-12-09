@@ -155,7 +155,7 @@ class AnalysisOrchestrator:
             self._emit(run, "m08_game_theory", ExecutionState.ANALYZING, "Running deterministic game-theoretic solver")
             low_body = f"{article.title or ''} {article.raw_content}".lower()
             is_ai_restraint_case = any(
-                k in low_body for k in ("amodei", "global pause", "restraint", "export control", "competing_incentives")
+                k in low_body for k in ("amodei", "global pause", "export control", "competing_incentives")
             )
             if is_ai_restraint_case:
                 levels, deps = global_ai_restraint_multilevel_benchmark()
@@ -163,10 +163,21 @@ class AnalysisOrchestrator:
                 game_analyses = multi["levels"]
                 cross_level_deps = multi["cross_level_dependencies"]
             else:
-                # Dynamically derive 2 primary actors from scraped article entities/claims
-                detected_entities = sorted({e for c in claims for e in c.entities})
-                a1_name = detected_entities[0] if len(detected_entities) >= 1 else "Primary Actor (Article Subject)"
-                a2_name = detected_entities[1] if len(detected_entities) >= 2 else "Counterparty / Market & Regulators"
+                # Rank detected entities by frequency (title x3 + body x1), preferring known orgs/governments
+                from backend.app.modules.claims.extractor import _ENTITY_RE
+
+                full_txt = f"{article.title or ''} {article.raw_content}"
+                known_hits = _ENTITY_RE.findall(full_txt)
+                counts: Dict[str, int] = {}
+                for ent in known_hits:
+                    counts[ent] = counts.get(ent, 0) + 1 + (3 if ent in (article.title or "") else 0)
+                if len(counts) < 2:
+                    for c in claims:
+                        for ent in c.entities:
+                            counts[ent] = counts.get(ent, 0) + 1
+                ranked_entities = [k for k, _ in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+                a1_name = ranked_entities[0] if len(ranked_entities) >= 1 else "Primary Actor (Article Subject)"
+                a2_name = ranked_entities[1] if len(ranked_entities) >= 2 else "Counterparty / Market & Regulators"
                 a1_id = "ACTOR_1"
                 a2_id = "ACTOR_2"
                 dyn_actors = [
