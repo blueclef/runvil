@@ -1,0 +1,12 @@
+{
+  "id": "FIX-AI-RESTRAINT-001",
+  "title": "Dario Amodei Signals Conditional Support for a Globally Verifiable AI Development Pause",
+  "requested_url": "https://example.org/fixtures/ai-restraint-debate",
+  "final_url": "https://example.org/fixtures/ai-restraint-debate",
+  "published_at": "2026-11-18T09:00:00+00:00",
+  "raw_content": "Anthropic CEO Dario Amodei stated on November 18, 2026 that he would support a temporary global pause on frontier AI training runs only if China and rival frontier labs participate under verifiable international monitoring. Industry analysts noted that unilateral restraint by a single U.S. lab could cost up to 30% of enterprise market share within 12 months. Meanwhile, U.S. regulators and international safety bodies are debating whether mandatory third-party compute evaluations can substitute for a full development halt. Critics warned that strict licensing rules might raise barriers to entry for smaller open-source developers, while proponents argued that without credible verification mechanisms, both nations and companies face strong incentives to accelerate.",
+  "source_metadata": {
+    "domain": "example.org",
+    "fixture_type": "reference_strategic_case"
+  }
+}
